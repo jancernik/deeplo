@@ -176,16 +176,16 @@ func (app *App) Run(ctx context.Context) error {
 		engine.ReconcileProjectChanges(opsCtx, oldConfig, newConfig, app.store, app.deployHandler, app.logger)
 	}
 
-	onConfigReload := func(oldConfig, newConfig *config.Config) {
-		app.watcher.restart(opsCtx, buildWatcher(newConfig, getConfig, app.env, app.reloader, app.deployHandler, reloadConfigRepo, app.store, sshEnv, app.logger))
-		app.logger.Info("watcher restarted with reloaded config")
-		app.reconcileLoop.Trigger()
-		// Deploys were paused while the old config was invalid, but watchers
-		// still recorded new commits as seen. Catch up on what they missed.
-		if len(oldConfig.BlockingIssues()) > 0 {
+	onConfigReload := newReloadHandler(
+		func(newConfig *config.Config) {
+			app.watcher.restart(opsCtx, buildWatcher(newConfig, getConfig, app.env, app.reloader, app.deployHandler, reloadConfigRepo, app.store, sshEnv, app.logger))
+			app.logger.Info("watcher restarted with reloaded config")
+		},
+		func() { app.reconcileLoop.Trigger() },
+		func(newConfig *config.Config) {
 			go engine.ResumeIncompleteDeploys(opsCtx, newConfig, app.store, resolveRepoMirror, app.deployHandler, app.logger)
-		}
-	}
+		},
+	)
 
 	app.reloader = newConfigReloader(app.env, &app.config, onConfigReload, app.logger)
 

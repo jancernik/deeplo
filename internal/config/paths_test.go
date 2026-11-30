@@ -241,3 +241,75 @@ func TestEffectiveWatchPaths_ExplicitWins(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+func sameMachineConfig(second Host, firstProject, secondProject Project) *Config {
+	config := makeValidConfig()
+	config.Hosts = []Host{{Name: "a", Address: "10.0.0.5", DeployDir: "/srv/apps"}, second}
+	for _, project := range []*Project{&firstProject, &secondProject} {
+		project.Repo, project.ComposeFiles = "infra", []string{"compose.yml"}
+		if project.RepoSubdir == "" {
+			project.RepoSubdir = "apps/" + project.Name
+		}
+	}
+	config.Projects = []Project{firstProject, secondProject}
+	return config
+}
+
+// Two host entries for one machine share its filesystem.
+func TestValidate_OverlapAcrossHostEntriesForOneMachine(t *testing.T) {
+	second := Host{Name: "b", Address: "10.0.0.5", DeployDir: "/srv/apps"}
+	config := sameMachineConfig(second,
+		Project{Name: "x", DeploySubdir: "shared", Targets: []string{"a"}},
+		Project{Name: "y", DeploySubdir: "shared", Targets: []string{"b"}})
+	issues := config.BlockingIssues()
+	if len(issues) != 1 || issues[0].Field != "projects[1].deploy_subdir" || !strings.Contains(issues[0].Message, "same address") {
+		t.Fatalf("issues = %+v", issues)
+	}
+}
+
+// One project deployed to the same machine through two host entries would
+// run two unserialized deploys into one directory.
+func TestValidate_SameProjectTwiceOnOneMachine(t *testing.T) {
+	second := Host{Name: "b", Address: "10.0.0.5", DeployDir: "/srv/apps"}
+	config := sameMachineConfig(second,
+		Project{Name: "x", Targets: []string{"a", "b"}},
+		Project{Name: "y", Targets: []string{"a"}})
+	if issues := config.BlockingIssues(); len(issues) != 1 || !strings.Contains(issues[0].Message, `project "x"`) {
+		t.Fatalf("issues = %+v", issues)
+	}
+}
+
+func TestValidate_DistinctMachinesDoNotOverlap(t *testing.T) {
+	cases := []struct {
+		name     string
+		firstDir string
+		second   Host
+	}{
+		// Port forwards on one router IP usually reach different machines.
+		{"different port", "/srv/apps", Host{Name: "b", Address: "10.0.0.5", Port: 2222, DeployDir: "/srv/apps"}},
+		{"different address", "/srv/apps", Host{Name: "b", Address: "10.0.0.6", DeployDir: "/srv/apps"}},
+		// A relative deploy_dir lives in each user's home.
+		{"relative dir, other user", "apps", Host{Name: "b", Address: "10.0.0.5", User: "other", DeployDir: "apps"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := sameMachineConfig(tc.second,
+				Project{Name: "x", DeploySubdir: "shared", Targets: []string{"a"}},
+				Project{Name: "y", DeploySubdir: "shared", Targets: []string{"b"}})
+			config.Hosts[0].DeployDir = tc.firstDir
+			if issues := config.BlockingIssues(); len(issues) != 0 {
+				t.Fatalf("issues = %+v", issues)
+			}
+		})
+	}
+}
+
+func TestValidate_DuplicateTargetIsNotAnOverlap(t *testing.T) {
+	config := makeValidConfig()
+	config.Projects[0].Targets = []string{"vm-docker-1", "vm-docker-1"}
+	for _, issue := range config.BlockingIssues() {
+		if strings.Contains(issue.Message, "overlaps") {
+			t.Fatalf("duplicate target reported as overlap: %+v", issue)
+		}
+	}
+}

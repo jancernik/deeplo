@@ -251,7 +251,7 @@ func TestReconcileRemovals_SkipsTargetWithNoDeploymentRecord(t *testing.T) {
 	store := makeTestStore(t) // reuse helper from engine_test.go
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
 
 	if dialer.dialCount.Load() != 0 {
 		t.Errorf("expected 0 dials (no deployment record), got %d", dialer.dialCount.Load())
@@ -270,7 +270,7 @@ func TestReconcileRemovals_TeardownCalledForDeployedTarget(t *testing.T) {
 	seedReconcileDeployment(t, store, "app", "h1")
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
 
 	if dialer.dialCount.Load() != 1 {
 		t.Errorf("expected 1 dial, got %d", dialer.dialCount.Load())
@@ -295,7 +295,7 @@ func TestReconcileRemovals_TeardownFailureDoesNotBlockOthers(t *testing.T) {
 	seedReconcileDeployment(t, store, "app", "h2")
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
 
 	if dialer.dialCount.Load() != 2 {
 		t.Errorf("expected 2 dials despite failures, got %d", dialer.dialCount.Load())
@@ -312,7 +312,7 @@ func TestReconcileRemovals_NilStore_SkipsAll(t *testing.T) {
 	dialer := &reconcileMockDialer{}
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
-		&bootstrap.Config{}, nil, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, nil, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
 
 	if dialer.dialCount.Load() != 0 {
 		t.Errorf("expected 0 dials with nil store, got %d", dialer.dialCount.Load())
@@ -325,7 +325,7 @@ func TestReconcileRemovals_NoTargets_Noop(t *testing.T) {
 
 	// Same config old and new - no teardown targets.
 	engine.ReconcileRemovals(context.Background(), deployConfig, deployConfig,
-		&bootstrap.Config{}, nil, dialer, startTestRunner(t), staticConfig(deployConfig), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, nil, dialer, startTestRunner(t), staticConfig(deployConfig), slog.Default())
 
 	if dialer.dialCount.Load() != 0 {
 		t.Errorf("expected 0 dials for identical configs, got %d", dialer.dialCount.Load())
@@ -419,7 +419,7 @@ func TestReconcileRemovals_SkipsTeardownWhenReAddedSamePath(t *testing.T) {
 	seedReconcileDeployment(t, store, "app", "h1")
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, removed,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(reAdded), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(reAdded), slog.Default())
 
 	if dialer.dialCount.Load() != 0 {
 		t.Errorf("expected teardown to be skipped (target re-added), got %d dials", dialer.dialCount.Load())
@@ -430,6 +430,61 @@ func TestReconcileRemovals_SkipsTeardownWhenReAddedSamePath(t *testing.T) {
 	}
 	if latest == nil {
 		t.Error("deployment record should survive a skipped teardown")
+	}
+}
+
+// Dropping one of two host entries that reach the same machine must keep the
+// directory the remaining entry deploys into, and only clear the dropped state.
+func TestReconcileRemovals_SkipsTeardownOfDirStillDeployedViaSameAddress(t *testing.T) {
+	primary := config.Host{Name: "h1", Address: "10.0.0.1", DeployDir: "/srv"}
+	alias := config.Host{Name: "h1-alias", Address: "10.0.0.1", DeployDir: "/srv"}
+	oldConfig := &config.Config{
+		Hosts:    []config.Host{primary, alias},
+		Projects: []config.Project{{Name: "app", Targets: []string{"h1", "h1-alias"}}},
+	}
+	newConfig := &config.Config{
+		Hosts:    []config.Host{primary},
+		Projects: []config.Project{{Name: "app", Targets: []string{"h1"}}},
+	}
+
+	dialer := &reconcileMockDialer{}
+	store := makeTestStore(t)
+	seedReconcileDeployment(t, store, "app", "h1")
+	seedReconcileDeployment(t, store, "app", "h1-alias")
+
+	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+
+	if dialer.dialCount.Load() != 0 {
+		t.Errorf("directory still deployed through h1 was torn down (%d dials)", dialer.dialCount.Load())
+	}
+	if latest, _ := store.GetLatestDeployment("app", "h1-alias"); latest != nil {
+		t.Error("state of the removed host entry should be cleared")
+	}
+	if latest, _ := store.GetLatestDeployment("app", "h1"); latest == nil {
+		t.Error("state of the remaining host entry should be kept")
+	}
+	if runs, _ := store.ListDeployments("", "", 10); len(runs) != 2 {
+		t.Errorf("no teardown run should be recorded, got %d runs", len(runs))
+	}
+}
+
+// A renamed project runs under a new compose project name, so the old one is
+// still taken down even though the directory is reused.
+func TestReconcileRemovals_ProjectRenameSameDirStillTearsDown(t *testing.T) {
+	hosts := []config.Host{{Name: "h1", Address: "10.0.0.1", DeployDir: "/srv"}}
+	oldConfig := &config.Config{Hosts: hosts, Projects: []config.Project{{Name: "app", Targets: []string{"h1"}, DeploySubdir: "shared"}}}
+	newConfig := &config.Config{Hosts: hosts, Projects: []config.Project{{Name: "site", Targets: []string{"h1"}, DeploySubdir: "shared"}}}
+
+	dialer := &reconcileMockDialer{}
+	store := makeTestStore(t)
+	seedReconcileDeployment(t, store, "app", "h1")
+
+	engine.ReconcileRemovals(context.Background(), oldConfig, newConfig,
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
+
+	if dialer.dialCount.Load() != 1 {
+		t.Errorf("expected the old compose project to be taken down, got %d dials", dialer.dialCount.Load())
 	}
 }
 
@@ -446,7 +501,7 @@ func TestReconcileRemovals_GenuineRemovalDeletesState(t *testing.T) {
 	seedReconcileDeployment(t, store, "app", "h1")
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, removed,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(removed), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(removed), slog.Default())
 
 	if dialer.dialCount.Load() != 1 {
 		t.Errorf("expected 1 teardown dial, got %d", dialer.dialCount.Load())
@@ -477,7 +532,7 @@ func TestReconcileRemovals_RenameTearsDownOldPathKeepsState(t *testing.T) {
 	seedReconcileDeployment(t, store, "app", "h1")
 
 	engine.ReconcileRemovals(context.Background(), oldConfig, renamed,
-		&bootstrap.Config{}, store, dialer, startTestRunner(t), staticConfig(renamed), slog.Default())
+		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(renamed), slog.Default())
 
 	if dialer.dialCount.Load() != 1 {
 		t.Errorf("expected the old path to be torn down (1 dial), got %d", dialer.dialCount.Load())

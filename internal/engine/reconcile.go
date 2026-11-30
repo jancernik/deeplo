@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/planner"
+	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/runner"
 	"github.com/jancernik/deeplo/internal/ssh"
 	"github.com/jancernik/deeplo/internal/state"
@@ -103,27 +105,39 @@ func ReconcileRemovals(
 
 		teardownTarget := target
 		log := logger.With("project", teardownTarget.ProjectName, "host", teardownTarget.Host.Name)
+		clearState := func() {
+			if !teardownTarget.RemoveState {
+				return
+			}
+			if _, err := store.DeleteLatestDeployment(teardownTarget.ProjectName, teardownTarget.Host.Name); err != nil {
+				log.Warn("could not clear deployment state", "err", err)
+			}
+		}
 		wg.Add(1)
 		job := runner.Job{
 			ID:      "teardown:" + teardownTarget.ProjectName + "/" + teardownTarget.Host.Name,
 			Project: teardownTarget.ProjectName,
 			Host:    teardownTarget.Host.Name,
 			DeployFunc: func(ctx context.Context) error {
-				if dir, ok := desiredRemoteDir(getConfig(), teardownTarget.ProjectName, teardownTarget.Host.Name); ok && dir == teardownTarget.RemoteDir {
+				current := getConfig()
+				if dir, ok := desiredRemoteDir(current, teardownTarget.ProjectName, teardownTarget.Host.Name); ok && dir == teardownTarget.RemoteDir {
 					log.Info("target re-added before removal ran, skipping removal", "dir", teardownTarget.RemoteDir)
 					return nil
 				}
+				// Another host entry for the same machine still deploys this
+				// project here, under the same compose project name.
+				if via, ok := current.TargetDeployingInto(teardownTarget.ProjectName, teardownTarget.Host, teardownTarget.RemoteDir); ok {
+					log.Info("directory still deployed through another host entry, skipping removal", "dir", teardownTarget.RemoteDir, "via", via)
+					clearState()
+					return nil
+				}
 				log.Info("removing deleted target", "dir", teardownTarget.RemoteDir)
-				if err := teardown(ctx, env, teardownTarget, dialer, log); err != nil {
+				if err := recordTeardown(ctx, env, store, teardownTarget, dialer, log); err != nil {
 					log.Warn("removal failed", "err", err)
 					return err
 				}
 				log.Info("removal complete")
-				if teardownTarget.RemoveState {
-					if _, err := store.DeleteLatestDeployment(teardownTarget.ProjectName, teardownTarget.Host.Name); err != nil {
-						log.Warn("could not clear deployment state after teardown", "err", err)
-					}
-				}
+				clearState()
 				return nil
 			},
 			OnComplete: func(runner.Result) { wg.Done() },
@@ -134,6 +148,65 @@ func ReconcileRemovals(
 		}
 	}
 	wg.Wait()
+}
+
+// Runs teardown as a recorded run with its own log, so removals show in history.
+func recordTeardown(
+	ctx context.Context,
+	env *bootstrap.Config,
+	store *state.FileStore,
+	target TeardownTarget,
+	dialer ssh.Dialer,
+	logger *slog.Logger,
+) error {
+	startedAt := time.Now().UTC()
+	run := &state.Deployment{
+		ID:            state.NewID(),
+		Kind:          state.KindTeardown,
+		Project:       target.ProjectName,
+		Host:          target.Host.Name,
+		TriggerSource: "removal",
+		Status:        state.StatusRunning,
+		QueuedAt:      startedAt,
+		StartedAt:     startedAt,
+	}
+	if err := store.SaveDeployment(run); err != nil {
+		logger.Warn("failed to save teardown start state", "id", run.ID, "err", err)
+	}
+
+	runLog, err := runlog.Open(runsDir(env), run.ID)
+	if err != nil {
+		logger.Warn("failed to create run log, teardown proceeds", "id", run.ID, "err", err)
+	}
+	defer func() {
+		if err := runLog.Close(); err != nil {
+			logger.Warn("close run log", "id", run.ID, "err", err)
+		}
+	}()
+	runLog.Println("Run:      " + run.ID)
+	runLog.Println("Kind:     teardown")
+	runLog.Println("Project:  " + target.ProjectName)
+	runLog.Println("Host:     " + target.Host.Name + " (" + target.Host.Address + ")")
+	runLog.Println("Started:  " + startedAt.Format(time.RFC3339))
+	runLog.Println("")
+	runLog.Logf("Removing %s", target.RemoteDir)
+
+	teardownErr := teardown(ctx, env, target, dialer, logger)
+
+	now := time.Now().UTC()
+	run.CompletedAt = &now
+	if teardownErr != nil {
+		run.Status = state.StatusFailed
+		run.Error = teardownErr.Error()
+		runLog.Logf("FAILED: %v", teardownErr)
+	} else {
+		run.Status = state.StatusSuccess
+		runLog.Logf("Removed in %s", now.Sub(startedAt).Round(time.Millisecond))
+	}
+	if err := store.SaveDeployment(run); err != nil {
+		logger.Warn("failed to save teardown final state", "id", run.ID, "err", err)
+	}
+	return teardownErr
 }
 
 // Connects to the host, stops the compose project, and removes its directory.

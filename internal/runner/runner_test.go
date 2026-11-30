@@ -435,22 +435,18 @@ func TestRunner_ContextCancellation(t *testing.T) {
 			return nil
 		},
 	})
-	// Submit may enqueue or reject the job; either way it must not run to completion.
-	_ = err
+	// Submit may reject the job or enqueue it; an enqueued job finishes with the
+	// context error without running.
+	want := 2
+	if err != nil {
+		want = 1
+	}
 
 	close(block)
-	timeout := time.After(waitTimeout)
-	got := 0
-	for got < 2 {
-		select {
-		case <-r.Results():
-			got++
-		case <-timeout:
-			// The cancelled job may have been rejected at Submit time.
-			if got >= 1 {
-				return
-			}
-			t.Fatal("timeout: didn't receive any result")
+	results := collect(t, r.Results(), want)
+	for _, result := range results {
+		if result.Job.ID == "cancelled" && result.Err == nil {
+			t.Error("cancelled job completed without an error")
 		}
 	}
 }

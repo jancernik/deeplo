@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -238,5 +239,63 @@ func TestApplyConfigChange_NoProjectsAppliesAndTearsDown(t *testing.T) {
 	}
 	if !reloadCalled.Load() {
 		t.Error("onReload should run so the reconcile tears the removed projects down")
+	}
+}
+
+// A daemon started with an invalid local config pauses deploys. Fixing the file
+// and reloading must resume what the watchers recorded meanwhile, once.
+func TestReloadHandler_ResumesAfterInvalidConfigIsFixed(t *testing.T) {
+	validYAML := `
+hosts: [{name: h1, address: 10.0.0.1, deploy_dir: /srv/apps}]
+repos: [{name: r1, url: git@github.com:org/repo.git}]
+projects: [{name: p1, repo: r1, repo_subdir: apps/p1, targets: [h1]}]
+`
+	path := filepath.Join(t.TempDir(), "config.yml")
+	invalidYAML := strings.Replace(validYAML, "targets: [h1]", "deploy_subdir: .., targets: [h1]", 1)
+	if err := os.WriteFile(path, []byte(invalidYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	startup, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(startup.BlockingIssues()) == 0 {
+		t.Fatal("fixture must start invalid")
+	}
+
+	var configPtr atomic.Pointer[config.Config]
+	configPtr.Store(startup)
+	var restarts, reconciles int
+	var resumed []*config.Config
+	handler := newReloadHandler(
+		func(*config.Config) { restarts++ },
+		func() { reconciles++ },
+		func(newConfig *config.Config) { resumed = append(resumed, newConfig) },
+	)
+	reloader := newConfigReloader(&bootstrap.Config{Source: bootstrap.SourceLocal, ConfigFile: path}, &configPtr, handler, slog.Default())
+
+	if err := os.WriteFile(path, []byte(validYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloader.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if len(resumed) != 1 || resumed[0] != configPtr.Load() {
+		t.Fatalf("resumed = %v, want one resume with the new config", resumed)
+	}
+
+	// A further change between valid configs is an ordinary reload.
+	changed := strings.Replace(validYAML, "10.0.0.1", "10.0.0.2", 1)
+	if err := os.WriteFile(path, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloader.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if len(resumed) != 1 {
+		t.Errorf("valid-to-valid reload resumed deploys: %d resumes", len(resumed))
+	}
+	if restarts != 2 || reconciles != 2 {
+		t.Errorf("restarts=%d reconciles=%d, want 2 each", restarts, reconciles)
 	}
 }

@@ -1,0 +1,299 @@
+package main_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	cryptossh "golang.org/x/crypto/ssh"
+)
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
+}
+
+func writeDeployKey(t *testing.T, path string) {
+	t.Helper()
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := cryptossh.MarshalPrivateKey(privateKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeComposeRepo(t *testing.T, dir string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	bare := filepath.Join(dir, "repo.git")
+	work := filepath.Join(dir, "work")
+	git := func(cwd string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(dir, "init", "-q", "--bare", "--initial-branch=main", bare)
+	git(dir, "init", "-q", "--initial-branch=main", work)
+	if err := os.MkdirAll(filepath.Join(work, "app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "app", "compose.yml"), []byte("services:\n  web:\n    image: nginx\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git(work, "add", ".")
+	git(work, "commit", "-q", "-m", "init")
+	git(work, "push", "-q", bare, "main")
+	return bare
+}
+
+type daemonEnv struct {
+	dir    string
+	env    []string
+	socket string
+}
+
+// Builds an isolated daemon environment. Every setting the native env file
+// could provide is set, so a natively installed deeplo can't leak in.
+func newDaemonEnv(t *testing.T) *daemonEnv {
+	t.Helper()
+	dir := t.TempDir()
+	bare := makeComposeRepo(t, dir)
+	writeDeployKey(t, filepath.Join(dir, "key"))
+
+	// Nothing listens on hostPort, so every deploy fails fast at SSH.
+	hostPort := freePort(t)
+	configYAML := fmt.Sprintf(`hosts:
+  - name: vm-1
+    address: 127.0.0.1
+    port: %d
+    deploy_dir: /srv/apps
+repos:
+  - name: infra
+    url: %s
+    poll_interval: 1h
+projects:
+  - name: web
+    repo: infra
+    repo_subdir: app
+    targets: [vm-1]
+`, hostPort, bare)
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(configYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	socket := filepath.Join(dir, "deeplo.sock")
+	return &daemonEnv{
+		dir:    dir,
+		socket: socket,
+		env: []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + dir,
+			"DEEPLO_DATA_DIR=" + filepath.Join(dir, "data"),
+			"DEEPLO_CONFIG_FILE=" + filepath.Join(dir, "config.yml"),
+			"DEEPLO_SSH_PRIVATE_KEY_FILE=" + filepath.Join(dir, "key"),
+			"DEEPLO_UNIX_SOCKET=" + socket,
+			fmt.Sprintf("DEEPLO_HTTP_PORT=%d", freePort(t)),
+			"DEEPLO_CONFIG_REPO_URL=",
+			"DEEPLO_CONFIG_WATCH=false",
+			"DEEPLO_LOG_SERVER=false",
+			"DEEPLO_PUBLIC_URL=",
+			"DEEPLO_ADMIN_GROUP=",
+			"DEEPLO_GITHUB_TOKEN_FILE=",
+			"DEEPLO_GITHUB_WEBHOOK_SECRET_FILE=",
+			"DEEPLO_SSH_KNOWN_HOSTS=",
+			"DEEPLO_SSH_HOST_KEY_POLICY=accept-new",
+			"DEEPLO_SHUTDOWN_GRACE=2s",
+			"DEEPLO_LOG_FORMAT=text",
+			"DEEPLO_LOG_COLOR=false",
+		},
+	}
+}
+
+func (daemon *daemonEnv) cli(t *testing.T, args ...string) (string, string, int) {
+	t.Helper()
+	return runDeeplo2(daemon.env, args...)
+}
+
+// Starts the daemon, waits until the admin API answers, and stops it with SIGTERM
+// when the test ends. Returns the daemon's log.
+func (daemon *daemonEnv) start(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	cmd := exec.Command(deeploPath, "daemon")
+	cmd.Env = daemon.env
+	cmd.Stdout = &logs
+	cmd.Stderr = &logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, _, code := daemon.cli(t, "deploys", "state"); code == 0 {
+			break
+		}
+		select {
+		case err := <-exited:
+			t.Fatalf("daemon exited early: %v\n%s", err, logs.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("daemon not healthy in time\n%s", logs.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Errorf("daemon exited with %v\n%s", err, logs.String())
+			}
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Errorf("daemon did not stop on SIGTERM\n%s", logs.String())
+		}
+		if _, err := os.Stat(daemon.socket); !os.IsNotExist(err) {
+			t.Errorf("admin socket left behind after shutdown: %v", err)
+		}
+	})
+	return &logs
+}
+
+type runRecord struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Error  string `json:"error"`
+}
+
+func (daemon *daemonEnv) seedRun(t *testing.T, record runRecord) {
+	t.Helper()
+	dir := filepath.Join(daemon.dir, "data", "history", "runs")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{
+		"id": record.ID, "project": "web", "host": "vm-1", "commit_sha": "abc",
+		"branch": "main", "status": record.Status, "queued_at": time.Now().UTC().Add(-time.Hour),
+	})
+	if err := os.WriteFile(filepath.Join(dir, record.ID+".json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (daemon *daemonEnv) readRun(t *testing.T, id string) runRecord {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(daemon.dir, "data", "history", "runs", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record runRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// Drives the real binary through the admin socket: restart recovery, a manual
+// deploy with its run ID and log, and a clean shutdown.
+func TestDaemon_EndToEnd(t *testing.T) {
+	daemon := newDaemonEnv(t)
+	daemon.seedRun(t, runRecord{ID: "1700000000-aaaaaaaa", Status: "pending"})
+	logs := daemon.start(t)
+
+	if got := daemon.readRun(t, "1700000000-aaaaaaaa"); got.Status != "cancelled" {
+		t.Errorf("leftover pending run = %+v, want cancelled at startup", got)
+	}
+
+	stdout, stderr, code := daemon.cli(t, "deploy", "web")
+	if code != 0 {
+		t.Fatalf("deploy: exit %d\n%s%s\ndaemon log:\n%s", code, stdout, stderr, logs.String())
+	}
+	fields := strings.Fields(strings.SplitN(stdout, "\n", 2)[0])
+	if len(fields) != 3 || fields[0] != "Queued" || fields[1] != "web/vm-1" {
+		t.Fatalf("deploy output = %q", stdout)
+	}
+	runID := fields[2]
+
+	deadline := time.Now().Add(15 * time.Second)
+	var runLog string
+	for {
+		runLog, _, _ = daemon.cli(t, "deploys", "logs", runID)
+		if strings.Contains(runLog, "Deploy FAILED") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, want := range []string{"Run:      " + runID, "Queued:   ", "Started:  ", "Extracting bundle from app", "SSH connection failed for vm-1"} {
+		if !strings.Contains(runLog, want) {
+			t.Errorf("run log missing %q:\n%s", want, runLog)
+		}
+	}
+	if got := daemon.readRun(t, runID); got.Status != "failed" {
+		t.Errorf("run record = %+v, want failed", got)
+	}
+
+	history, _, code := daemon.cli(t, "deploys", "history")
+	if code != 0 || !strings.Contains(history, runID) || !strings.Contains(history, "cancelled") {
+		t.Errorf("history:\n%s", history)
+	}
+	if _, stderr, code := daemon.cli(t, "deploy", "nope"); code == 0 || !strings.Contains(stderr, `project "nope" not found`) {
+		t.Errorf("unknown project: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// An invalid config at startup pauses deploys; the daemon still serves the CLI.
+func TestDaemon_InvalidConfigPausesDeploys(t *testing.T) {
+	daemon := newDaemonEnv(t)
+	configPath := filepath.Join(daemon.dir, "config.yml")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsafe := strings.Replace(string(data), "    repo_subdir: app\n", "    repo_subdir: app\n    deploy_subdir: ..\n", 1)
+	if err := os.WriteFile(configPath, []byte(unsafe), 0600); err != nil {
+		t.Fatal(err)
+	}
+	daemon.start(t)
+
+	_, stderr, code := daemon.cli(t, "deploy", "web")
+	if code == 0 || !strings.Contains(stderr, "deploys are paused") {
+		t.Fatalf("deploy with invalid config: exit %d, stderr %q", code, stderr)
+	}
+	if history, _, _ := daemon.cli(t, "deploys", "history"); !strings.Contains(history, "No runs recorded yet") {
+		t.Errorf("nothing should have run:\n%s", history)
+	}
+}

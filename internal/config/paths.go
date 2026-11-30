@@ -11,6 +11,26 @@ func RemoteDir(host Host, project Project) string {
 	return path.Join(host.DeployDir, project.EffectiveDeploySubdir())
 }
 
+// Returns a host entry through which config deploys project into dir on the
+// machine host reaches.
+func (config *Config) TargetDeployingInto(projectName string, host Host, dir string) (string, bool) {
+	if config == nil {
+		return "", false
+	}
+	project, ok := config.ProjectIndex()[projectName]
+	if !ok {
+		return "", false
+	}
+	hostByName := config.HostIndex()
+	for _, name := range project.Targets {
+		other, ok := hostByName[name]
+		if ok && machineKey(other) == machineKey(host) && RemoteDir(other, project) == dir {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 // Reports an error unless remoteDir lies strictly inside deployDir. Deploys and
 // teardowns run rm -rf on the project directory and its staging siblings, so
 // this guards against a directory that resolves to deployDir or outside it.

@@ -20,8 +20,16 @@ func (status DeploymentStatus) Executed() bool {
 	return status == StatusRunning || status == StatusSuccess || status == StatusFailed
 }
 
+type RunKind string
+
+const (
+	KindDeploy   RunKind = ""
+	KindTeardown RunKind = "teardown"
+)
+
 type Deployment struct {
 	ID            string           `json:"id"`
+	Kind          RunKind          `json:"kind,omitempty"`
 	Project       string           `json:"project"`
 	Host          string           `json:"host"`
 	CommitSha     string           `json:"commit_sha"`

@@ -136,3 +136,20 @@ func (reloader *configReloader) Reload(ctx context.Context) error {
 	}
 	return reloader.applyConfigChange(result)
 }
+
+// Returns the callback run after a valid config replaces the active one.
+// Deploys are paused while a config has blocking issues, but watchers still
+// record new commits as seen, so leaving such a config resumes missed deploys.
+func newReloadHandler(
+	restartWatcher func(newConfig *config.Config),
+	triggerReconcile func(),
+	resumeDeploys func(newConfig *config.Config),
+) func(oldConfig, newConfig *config.Config) {
+	return func(oldConfig, newConfig *config.Config) {
+		restartWatcher(newConfig)
+		triggerReconcile()
+		if len(oldConfig.BlockingIssues()) > 0 {
+			resumeDeploys(newConfig)
+		}
+	}
+}

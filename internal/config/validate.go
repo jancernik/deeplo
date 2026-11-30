@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -150,17 +152,19 @@ type remoteDirOverlap struct {
 	message string
 }
 
-// Finds projects whose remote directories on a shared host would interfere,
+// Finds projects whose remote directories on one machine would interfere,
 // since deploying or removing one would replace or delete the other's files.
+// Host entries with the same address and port count as one machine.
 func (config *Config) overlappingRemoteDirs() []remoteDirOverlap {
 	type placement struct {
 		index   int
 		project string
+		host    string
 		dir     string
 	}
 	hostByName := config.HostIndex()
-	placementsByHost := make(map[string][]placement)
-	var hostOrder []string
+	placementsByMachine := make(map[string][]placement)
+	var machineOrder []string
 	for i, project := range config.Projects {
 		if ValidateDeploySubdir(project.EffectiveDeploySubdir()) != nil {
 			continue
@@ -170,30 +174,50 @@ func (config *Config) overlappingRemoteDirs() []remoteDirOverlap {
 			if !ok || host.DeployDir == "" {
 				continue
 			}
-			if _, seen := placementsByHost[hostName]; !seen {
-				hostOrder = append(hostOrder, hostName)
+			machine := machineKey(host)
+			if _, seen := placementsByMachine[machine]; !seen {
+				machineOrder = append(machineOrder, machine)
 			}
-			placementsByHost[hostName] = append(placementsByHost[hostName], placement{i, project.Name, RemoteDir(host, project)})
+			placementsByMachine[machine] = append(placementsByMachine[machine], placement{i, project.Name, hostName, RemoteDir(host, project)})
 		}
 	}
 
 	var overlaps []remoteDirOverlap
-	for _, hostName := range hostOrder {
-		placements := placementsByHost[hostName]
+	for _, machine := range machineOrder {
+		placements := placementsByMachine[machine]
 		for j := range placements {
 			for i := range j {
-				if placements[i].project == placements[j].project || !remoteDirsOverlap(placements[i].dir, placements[j].dir) {
+				first, second := placements[i], placements[j]
+				if first.host == second.host && first.project == second.project {
 					continue
 				}
+				if !remoteDirsOverlap(first.dir, second.dir) {
+					continue
+				}
+				message := fmt.Sprintf("remote directory %q overlaps project %q (%q) on host %q",
+					second.dir, first.project, first.dir, second.host)
+				if first.host != second.host {
+					message = fmt.Sprintf("remote directory %q on host %q overlaps project %q (%q) on host %q, which has the same address",
+						second.dir, second.host, first.project, first.dir, first.host)
+				}
 				overlaps = append(overlaps, remoteDirOverlap{
-					field: fmt.Sprintf("projects[%d].deploy_subdir", placements[j].index),
-					message: fmt.Sprintf("remote directory %q overlaps project %q (%q) on host %q",
-						placements[j].dir, placements[i].project, placements[i].dir, hostName),
+					field:   fmt.Sprintf("projects[%d].deploy_subdir", second.index),
+					message: message,
 				})
 			}
 		}
 	}
 	return overlaps
+}
+
+// Identifies the machine a host entry reaches. A relative deploy_dir resolves
+// in the SSH user's home, so the user is part of the key then.
+func machineKey(host Host) string {
+	key := strings.ToLower(strings.TrimSpace(host.Address)) + ":" + strconv.Itoa(host.Port)
+	if !path.IsAbs(host.DeployDir) {
+		key += ":" + host.User
+	}
+	return key
 }
 
 func (config *Config) BlockingIssues() []ValidationIssue {
