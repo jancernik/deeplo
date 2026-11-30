@@ -2,13 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
@@ -65,7 +66,17 @@ type ReloadResponse struct {
 }
 
 type DeployResponse struct {
-	Targets []string `json:"targets"`
+	// "project/host" per queued run, kept for older clients.
+	Targets []string    `json:"targets"`
+	Runs    []DeployRun `json:"runs"`
+}
+
+type DeployRun struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Host    string `json:"host"`
+	// The request joined a run that was already queued.
+	Joined bool `json:"joined,omitempty"`
 }
 
 func (server *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -77,7 +88,7 @@ func (server *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (server *Server) handleDeployments(w http.ResponseWriter, _ *http.Request) {
-	deployments, err := server.config.Store.ListLatestDeployments()
+	deployments, err := server.config.Operations.LatestDeployments()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read deployments: "+err.Error())
 		return
@@ -94,7 +105,7 @@ func (server *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 			limit = v
 		}
 	}
-	runs, err := server.config.Store.ListDeployments(project, host, limit)
+	runs, err := server.config.Operations.Runs(project, host, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read runs: "+err.Error())
 		return
@@ -104,55 +115,62 @@ func (server *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 
 func (server *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !state.ValidRunID.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "invalid run ID format")
-		return
-	}
-	logPath := filepath.Join(server.config.RunsDir, id+".log")
-	f, err := os.Open(logPath)
+	logFile, err := server.config.Operations.OpenRunLog(id)
 	if err != nil {
-		if os.IsNotExist(err) {
+		switch {
+		case errors.Is(err, runlog.ErrInvalidRunID):
+			writeError(w, http.StatusBadRequest, "invalid run ID format")
+		case errors.Is(err, fs.ErrNotExist):
 			writeError(w, http.StatusNotFound, "log not found: "+id)
-			return
+		default:
+			writeError(w, http.StatusInternalServerError, "read log: "+err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, "read log: "+err.Error())
 		return
 	}
 	defer func() {
-		if err := f.Close(); err != nil {
+		if err := logFile.Close(); err != nil {
 			server.config.Logger.Warn("close log file", "err", err)
 		}
 	}()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	io.Copy(w, f) //nolint:errcheck
+	io.Copy(w, logFile) //nolint:errcheck
 }
 
 func (server *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if server.config.OnRefresh == nil {
-		writeError(w, http.StatusServiceUnavailable, "refresh not available")
-		return
+	observed := server.config.Operations.Containers(r.Context())
+	hosts := make([]RefreshHost, len(observed))
+	for i, host := range observed {
+		hosts[i] = RefreshHost{Host: host.Host, Error: errorText(host.Err)}
+		for _, project := range host.Projects {
+			services := make([]RefreshService, 0, len(project.Services))
+			for _, svc := range project.Services {
+				services = append(services, RefreshService{Service: svc.Service, State: svc.State, Status: svc.Status})
+			}
+			if len(services) == 0 {
+				services = nil
+			}
+			hosts[i].Projects = append(hosts[i].Projects, RefreshProject{
+				Project:  project.Project,
+				Error:    errorText(project.Err),
+				Services: services,
+			})
+		}
 	}
-	writeJSON(w, http.StatusOK, RefreshResponse{Hosts: server.config.OnRefresh(r.Context())})
+	writeJSON(w, http.StatusOK, RefreshResponse{Hosts: hosts})
 }
 
 func (server *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
-	if server.config.OnProbe == nil {
-		writeError(w, http.StatusServiceUnavailable, "probe not available")
-		return
+	probed := server.config.Operations.Probe(r.Context())
+	hosts := make([]ProbeHost, len(probed))
+	for i, host := range probed {
+		hosts[i] = ProbeHost{Host: host.Host, Address: host.Address, OK: host.Err == nil, Error: errorText(host.Err)}
 	}
-	writeJSON(w, http.StatusOK, ProbeResponse{Hosts: server.config.OnProbe(r.Context())})
+	writeJSON(w, http.StatusOK, ProbeResponse{Hosts: hosts})
 }
 
 func (server *Server) handleReload(w http.ResponseWriter, r *http.Request) {
-	if server.config.OnReload == nil {
-		writeJSON(w, http.StatusOK, ReloadResponse{
-			OK:      true,
-			Message: "config reload not available in this mode",
-		})
-		return
-	}
-	if err := server.config.OnReload(r.Context()); err != nil {
+	if err := server.config.Operations.Reload(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -160,21 +178,29 @@ func (server *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (server *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
-	if server.config.OnDeploy == nil {
-		writeError(w, http.StatusServiceUnavailable, "deploy not available")
-		return
-	}
 	project := r.URL.Query().Get("project")
 	if project == "" {
 		writeError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	targets, err := server.config.OnDeploy(r.Context(), project, r.URL.Query().Get("host"))
+	runs, err := server.config.Operations.Deploy(r.Context(), project, r.URL.Query().Get("host"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusAccepted, DeployResponse{Targets: targets})
+	response := DeployResponse{Targets: make([]string, len(runs)), Runs: make([]DeployRun, len(runs))}
+	for i, run := range runs {
+		response.Targets[i] = run.Project + "/" + run.Host
+		response.Runs[i] = DeployRun{ID: run.ID, Project: run.Project, Host: run.Host, Joined: run.Joined}
+	}
+	writeJSON(w, http.StatusAccepted, response)
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 type errorBody struct {

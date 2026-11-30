@@ -302,3 +302,44 @@ func TestBuildBundle_EmptyExtraFiles_IsNoop(t *testing.T) {
 		t.Fatalf("expected 1 file, got %d", len(bundle.Files))
 	}
 }
+
+// Remote names must be relative to the project directory however repo_subdir
+// is spelled, or compose files land in a nested path and preflight fails.
+func TestBuildBundle_UncleanRepoSubdir(t *testing.T) {
+	requireGit(t)
+	bare, _, sha := setupBundleRepo(t)
+	repo := openMirror(t, bare)
+
+	for _, subdir := range []string{"apps/myapp/", "./apps/myapp", "apps//myapp"} {
+		t.Run(subdir, func(t *testing.T) {
+			proj := config.Project{
+				RepoSubdir:   subdir,
+				ComposeFiles: []string{"compose.yaml"},
+				ExtraFiles:   []string{"config"},
+			}
+			bundle, err := buildBundle(context.Background(), repo, sha, proj, t.TempDir())
+			if err != nil {
+				t.Fatalf("buildBundle: %v", err)
+			}
+			names := bundleNames(bundle)
+			if len(names) != 2 || !names["compose.yaml"] || !names["config/app.conf"] {
+				t.Errorf("remote names = %v, want compose.yaml and config/app.conf", names)
+			}
+		})
+	}
+}
+
+func TestBuildBundle_RepoRootSubdir(t *testing.T) {
+	requireGit(t)
+	bare, _, sha := setupBundleRepo(t)
+	repo := openMirror(t, bare)
+
+	proj := config.Project{RepoSubdir: ".", ComposeFiles: []string{"apps/myapp/compose.yaml"}}
+	bundle, err := buildBundle(context.Background(), repo, sha, proj, t.TempDir())
+	if err != nil {
+		t.Fatalf("buildBundle: %v", err)
+	}
+	if names := bundleNames(bundle); len(names) != 1 || !names["apps/myapp/compose.yaml"] {
+		t.Errorf("remote names = %v", names)
+	}
+}

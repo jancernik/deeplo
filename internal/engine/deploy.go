@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/compose"
+	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/mirror"
 	"github.com/jancernik/deeplo/internal/planner"
 	"github.com/jancernik/deeplo/internal/reporter"
@@ -33,12 +33,14 @@ func ShouldSkipDeploy(store *state.FileStore, project, host, sha string) bool {
 		latest.Status == state.StatusSuccess
 }
 
-// Performs the full deploy for one project-host target.
+// Performs the full deploy for one project-host target, moving the queued
+// deployment to running and then to its final status.
 func DeployTarget(
 	ctx context.Context,
 	env *bootstrap.Config,
 	target planner.DeployTarget,
 	event planner.RepoEvent,
+	deployment *state.Deployment,
 	sshEnv []string,
 	dialer ssh.Dialer,
 	store *state.FileStore,
@@ -49,27 +51,18 @@ func DeployTarget(
 	host := target.Host
 	repo := target.Repo
 
-	deployID := state.NewID()
+	deployID := deployment.ID
 	log := logger.With("project", project.Name, "host", host.Name, "id", deployID)
 	startedAt := time.Now().UTC()
-	deployment := &state.Deployment{
-		ID:            deployID,
-		Project:       project.Name,
-		Host:          host.Name,
-		CommitSha:     event.CommitSha,
-		Branch:        event.Branch,
-		TriggerSource: string(event.Source),
-		Status:        state.StatusRunning,
-		StartedAt:     startedAt,
-	}
+	deployment.Status = state.StatusRunning
+	deployment.StartedAt = startedAt
 	if err := store.SaveDeployment(deployment); err != nil {
 		log.Warn("failed to save deployment start state", "err", err)
 	}
 
-	runsDir := filepath.Join(env.DataPath, "runs")
-	runLog, rlErr := runlog.Open(runsDir, deployID)
+	runLog, rlErr := runlog.Open(runsDir(env), deployID)
 	if rlErr != nil {
-		log.Warn("failed to create run log, deploy proceeds", "err", rlErr)
+		log.Warn("failed to open run log, deploy proceeds", "err", rlErr)
 	}
 	defer func() {
 		if err := runLog.Close(); err != nil {
@@ -77,12 +70,6 @@ func DeployTarget(
 		}
 	}()
 
-	runLog.Println("Run:      " + deployID)
-	runLog.Println("Project:  " + project.Name)
-	runLog.Println("Host:     " + host.Name + " (" + host.Address + ")")
-	runLog.Println("Commit:   " + event.CommitSha)
-	runLog.Println("Branch:   " + event.Branch)
-	runLog.Println("Source:   " + string(event.Source))
 	runLog.Println("Started:  " + startedAt.Format(time.RFC3339))
 	runLog.Println("")
 
@@ -141,6 +128,49 @@ func DeployTarget(
 	return deployErr
 }
 
+func runsDir(env *bootstrap.Config) string {
+	return filepath.Join(env.DataPath, "runs")
+}
+
+// Starts the log of a queued run with the details known before it executes.
+func writeRunHeader(env *bootstrap.Config, run *state.Deployment, target planner.DeployTarget, logger *slog.Logger) {
+	runLog, err := runlog.Open(runsDir(env), run.ID)
+	if err != nil {
+		logger.Warn("failed to create run log", "id", run.ID, "err", err)
+		return
+	}
+	runLog.Println("Run:      " + run.ID)
+	runLog.Println("Project:  " + target.Project.Name)
+	runLog.Println("Host:     " + target.Host.Name + " (" + target.Host.Address + ")")
+	runLog.Println("Commit:   " + run.CommitSha)
+	runLog.Println("Branch:   " + run.Branch)
+	runLog.Println("Source:   " + run.TriggerSource)
+	runLog.Println("Queued:   " + run.QueuedAt.Format(time.RFC3339))
+	if err := runLog.Close(); err != nil {
+		logger.Warn("close run log", "id", run.ID, "err", err)
+	}
+}
+
+func appendRunLog(env *bootstrap.Config, id string, logger *slog.Logger, line string) {
+	runLog, err := runlog.Open(runsDir(env), id)
+	if err != nil {
+		logger.Warn("failed to open run log", "id", id, "err", err)
+		return
+	}
+	runLog.Println(line)
+	if err := runLog.Close(); err != nil {
+		logger.Warn("close run log", "id", id, "err", err)
+	}
+}
+
+func titleStatus(status state.DeploymentStatus) string {
+	text := string(status)
+	if text == "" {
+		return text
+	}
+	return strings.ToUpper(text[:1]) + text[1:]
+}
+
 // Performs the core mechanics for a single deploy target.
 // git fetch - bundle extraction - SSH dial - docker compose up.
 func runDeploy(
@@ -157,6 +187,12 @@ func runDeploy(
 	project := target.Project
 	host := target.Host
 	repo := target.Repo
+
+	remoteDir := config.RemoteDir(host, project)
+	if err := config.CheckRemoteDir(host.DeployDir, remoteDir); err != nil {
+		runLog.Logf("FAILED: %v", err)
+		return fmt.Errorf("unsafe remote directory: %w", err)
+	}
 
 	runLog.Logf("Fetching repository %s", repo.URL)
 	gitRepo, err := mirror.Open(ctx, repo.URL, env.DataPath, sshEnv, logger)
@@ -184,17 +220,9 @@ func runDeploy(
 		return fmt.Errorf("build bundle: %w", err)
 	}
 
-	sshUser := host.EffectiveUser(env.SSHUser)
-	sshPort := host.EffectivePort(env.SSHPort)
-	runLog.Logf("Connecting to %s (%s@%s:%d)", host.Name, sshUser, host.Address, sshPort)
-	conn, err := dialer.Dial(ctx, ssh.DialConfig{
-		Address:        host.Address,
-		Port:           sshPort,
-		User:           sshUser,
-		PrivateKeyFile: env.SSHPrivateKeyFile,
-		KnownHostsFile: env.SSHKnownHosts,
-		HostKeyPolicy:  env.SSHHostKeyPolicy,
-	})
+	dialConfig := HostDialConfig(env, host)
+	runLog.Logf("Connecting to %s (%s@%s:%d)", host.Name, dialConfig.User, host.Address, dialConfig.Port)
+	conn, err := dialer.Dial(ctx, dialConfig)
 	if err != nil {
 		runLog.Logf("FAILED: %v", err)
 		return fmt.Errorf("dial %s (%s): %w", host.Name, host.Address, err)
@@ -205,7 +233,6 @@ func runDeploy(
 		}
 	}()
 
-	remoteDir := path.Join(host.DeployDir, project.DeploySubdir)
 	runLog.Logf("Running docker compose up in %s", remoteDir)
 	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
 	result, err := executor.Deploy(ctx, bundle, compose.DeployOptions{
@@ -253,6 +280,8 @@ func ConciseSummary(err error, host string) string {
 		return "Bundle error on " + host
 	case strings.HasPrefix(msg, "mktemp:"):
 		return "Storage error on " + host
+	case strings.HasPrefix(msg, "unsafe remote directory:"):
+		return "Invalid deploy path for " + host
 	case strings.HasPrefix(msg, "dial "):
 		return "SSH connection failed for " + host
 	case strings.HasPrefix(msg, "preflight:"):

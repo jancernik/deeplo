@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -50,13 +49,13 @@ func FindTeardownTargets(oldConfig, newConfig *config.Config) []TeardownTarget {
 			if !ok {
 				continue
 			}
-			oldRemoteDir := path.Join(oldHost.DeployDir, oldProject.DeploySubdir)
+			oldRemoteDir := config.RemoteDir(oldHost, oldProject)
 
 			stillTargeted := stillInConfig && newTargetHosts[hostName]
 			sameLocation := false
 			if stillTargeted {
 				if newHost, ok := newHosts[hostName]; ok {
-					sameLocation = path.Join(newHost.DeployDir, newProject.DeploySubdir) == oldRemoteDir
+					sameLocation = config.RemoteDir(newHost, newProject) == oldRemoteDir
 				}
 			}
 			if sameLocation {
@@ -146,14 +145,11 @@ func teardown(
 	dialer ssh.Dialer,
 	logger *slog.Logger,
 ) error {
-	conn, err := dialer.Dial(ctx, ssh.DialConfig{
-		Address:        target.Host.Address,
-		Port:           target.Host.EffectivePort(env.SSHPort),
-		User:           target.Host.EffectiveUser(env.SSHUser),
-		PrivateKeyFile: env.SSHPrivateKeyFile,
-		KnownHostsFile: env.SSHKnownHosts,
-		HostKeyPolicy:  env.SSHHostKeyPolicy,
-	})
+	// The previous config may predate path validation, so check before rm -rf.
+	if err := config.CheckRemoteDir(target.Host.DeployDir, target.RemoteDir); err != nil {
+		return fmt.Errorf("refusing teardown: %w", err)
+	}
+	conn, err := dialer.Dial(ctx, HostDialConfig(env, target.Host))
 	if err != nil {
 		return fmt.Errorf("dial %s (%s): %w", target.Host.Name, target.Host.Address, err)
 	}

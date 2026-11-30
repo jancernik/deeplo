@@ -1,7 +1,10 @@
 // Package config defines the YAML deploy configuration.
 package config
 
-import "time"
+import (
+	"path"
+	"time"
+)
 
 type TriggerMode string
 
@@ -81,4 +84,23 @@ type Project struct {
 	DeploySubdir string   `yaml:"deploy_subdir"`
 	ExtraFiles   []string `yaml:"extra_files"`
 	PersistFiles []string `yaml:"persist_files"`
+}
+
+// Returns deploy_subdir, or the project name when it is unset.
+func (project Project) EffectiveDeploySubdir() string {
+	if project.DeploySubdir != "" {
+		return project.DeploySubdir
+	}
+	return project.Name
+}
+
+// Returns watch_paths, or the default covering everything under repo_subdir.
+func (project Project) EffectiveWatchPaths() []string {
+	if len(project.WatchPaths) > 0 || project.RepoSubdir == "" {
+		return project.WatchPaths
+	}
+	if subdir := path.Clean(project.RepoSubdir); subdir != "." {
+		return []string{subdir + "/**"}
+	}
+	return []string{"**"}
 }

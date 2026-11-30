@@ -472,9 +472,9 @@ func TestListLatestDeploymentsOnePerProjectHostPair(t *testing.T) {
 	}
 }
 
-// MarkStaleRunningDeploymentsFailed
+// RecoverInterruptedRuns
 
-func TestMarkStaleRunningDeploymentsFailed_NoneRunning(t *testing.T) {
+func TestRecoverInterruptedRuns_NoneRunning(t *testing.T) {
 	store := newTestStore(t)
 
 	deployment := newTestDeployment("app", "host-1")
@@ -483,9 +483,9 @@ func TestMarkStaleRunningDeploymentsFailed_NoneRunning(t *testing.T) {
 		t.Fatalf("SaveDeployment: %v", err)
 	}
 
-	count, err := store.MarkStaleRunningDeploymentsFailed()
+	count, _, err := store.RecoverInterruptedRuns()
 	if err != nil {
-		t.Fatalf("MarkStaleRunningDeploymentsFailed: %v", err)
+		t.Fatalf("RecoverInterruptedRuns: %v", err)
 	}
 	if count != 0 {
 		t.Errorf("count: got %d, want 0", count)
@@ -500,18 +500,18 @@ func TestMarkStaleRunningDeploymentsFailed_NoneRunning(t *testing.T) {
 	}
 }
 
-func TestMarkStaleRunningDeploymentsFailed_EmptyStore(t *testing.T) {
+func TestRecoverInterruptedRuns_EmptyStore(t *testing.T) {
 	store := newTestStore(t)
-	count, err := store.MarkStaleRunningDeploymentsFailed()
+	count, _, err := store.RecoverInterruptedRuns()
 	if err != nil {
-		t.Fatalf("MarkStaleRunningDeploymentsFailed on empty store: %v", err)
+		t.Fatalf("RecoverInterruptedRuns on empty store: %v", err)
 	}
 	if count != 0 {
 		t.Errorf("count: got %d, want 0", count)
 	}
 }
 
-func TestMarkStaleRunningDeploymentsFailed_MarksRunningAsFailed(t *testing.T) {
+func TestRecoverInterruptedRuns_MarksRunningAsFailed(t *testing.T) {
 	store := newTestStore(t)
 
 	running := newTestDeployment("app", "host-1")
@@ -526,9 +526,9 @@ func TestMarkStaleRunningDeploymentsFailed_MarksRunningAsFailed(t *testing.T) {
 		t.Fatalf("SaveDeployment success: %v", err)
 	}
 
-	count, err := store.MarkStaleRunningDeploymentsFailed()
+	count, _, err := store.RecoverInterruptedRuns()
 	if err != nil {
-		t.Fatalf("MarkStaleRunningDeploymentsFailed: %v", err)
+		t.Fatalf("RecoverInterruptedRuns: %v", err)
 	}
 	if count != 1 {
 		t.Errorf("count: got %d, want 1", count)
@@ -565,7 +565,7 @@ func TestMarkStaleRunningDeploymentsFailed_MarksRunningAsFailed(t *testing.T) {
 	}
 }
 
-func TestMarkStaleRunningDeploymentsFailed_MultiplePairs(t *testing.T) {
+func TestRecoverInterruptedRuns_MultiplePairs(t *testing.T) {
 	store := newTestStore(t)
 
 	pairs := [][2]string{{"app-a", "host-1"}, {"app-b", "host-1"}, {"app-c", "host-2"}}
@@ -577,9 +577,9 @@ func TestMarkStaleRunningDeploymentsFailed_MultiplePairs(t *testing.T) {
 		}
 	}
 
-	count, err := store.MarkStaleRunningDeploymentsFailed()
+	count, _, err := store.RecoverInterruptedRuns()
 	if err != nil {
-		t.Fatalf("MarkStaleRunningDeploymentsFailed: %v", err)
+		t.Fatalf("RecoverInterruptedRuns: %v", err)
 	}
 	if count != 3 {
 		t.Errorf("count: got %d, want 3", count)
@@ -596,7 +596,7 @@ func TestMarkStaleRunningDeploymentsFailed_MultiplePairs(t *testing.T) {
 	}
 }
 
-func TestMarkStaleRunningDeploymentsFailed_Idempotent(t *testing.T) {
+func TestRecoverInterruptedRuns_Idempotent(t *testing.T) {
 	store := newTestStore(t)
 
 	deployment := newTestDeployment("app", "host-1")
@@ -605,10 +605,10 @@ func TestMarkStaleRunningDeploymentsFailed_Idempotent(t *testing.T) {
 		t.Fatalf("SaveDeployment: %v", err)
 	}
 
-	if _, err := store.MarkStaleRunningDeploymentsFailed(); err != nil {
+	if _, _, err := store.RecoverInterruptedRuns(); err != nil {
 		t.Fatalf("first call: %v", err)
 	}
-	count, err := store.MarkStaleRunningDeploymentsFailed()
+	count, _, err := store.RecoverInterruptedRuns()
 	if err != nil {
 		t.Fatalf("second call: %v", err)
 	}

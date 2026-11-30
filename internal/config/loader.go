@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -108,6 +109,9 @@ func (config *Config) ApplyDefaults() {
 		}
 	}
 	for i := range config.Projects {
+		if config.Projects[i].RepoSubdir != "" {
+			config.Projects[i].RepoSubdir = path.Clean(config.Projects[i].RepoSubdir)
+		}
 		if config.Projects[i].DeploySubdir == "" {
 			config.Projects[i].DeploySubdir = config.Projects[i].Name
 		}
@@ -117,8 +121,6 @@ func (config *Config) ApplyDefaults() {
 		if config.Projects[i].PersistFiles == nil {
 			config.Projects[i].PersistFiles = []string{".env"}
 		}
-		if len(config.Projects[i].WatchPaths) == 0 && config.Projects[i].RepoSubdir != "" {
-			config.Projects[i].WatchPaths = []string{config.Projects[i].RepoSubdir + "/**"}
-		}
+		config.Projects[i].WatchPaths = config.Projects[i].EffectiveWatchPaths()
 	}
 }

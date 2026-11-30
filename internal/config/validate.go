@@ -49,6 +49,8 @@ func (config *Config) Validate() []ValidationIssue {
 		}
 		if host.DeployDir == "" {
 			add(prefix+".deploy_dir", "deploy_dir is required")
+		} else if strings.HasPrefix(host.DeployDir, "~") {
+			addWarning(prefix+".deploy_dir", "~ is not expanded on the host, use an absolute path, got %q", host.DeployDir)
 		}
 		if host.Port != 0 && (host.Port < 1 || host.Port > 65535) {
 			add(prefix+".port", "must be 1–65535 when set, got %d", host.Port)
@@ -103,6 +105,15 @@ func (config *Config) Validate() []ValidationIssue {
 		}
 		if project.RepoSubdir == "" {
 			add(prefix+".repo_subdir", "repo_subdir is required")
+		} else if err := validateRepoSubdir(project.RepoSubdir); err != nil {
+			add(prefix+".repo_subdir", "%v", err)
+		}
+		if err := ValidateDeploySubdir(project.EffectiveDeploySubdir()); err != nil {
+			if project.DeploySubdir == "" || project.DeploySubdir == project.Name {
+				add(prefix+".deploy_subdir", "%v (defaults to the project name, set deploy_subdir explicitly)", err)
+			} else {
+				add(prefix+".deploy_subdir", "%v", err)
+			}
 		}
 		if len(project.ComposeFiles) == 0 {
 			add(prefix+".compose_files", "at least one compose file is required")
@@ -127,7 +138,62 @@ func (config *Config) Validate() []ValidationIssue {
 		}
 	}
 
+	for _, overlap := range config.overlappingRemoteDirs() {
+		add(overlap.field, "%s", overlap.message)
+	}
+
 	return issues
+}
+
+type remoteDirOverlap struct {
+	field   string
+	message string
+}
+
+// Finds projects whose remote directories on a shared host would interfere,
+// since deploying or removing one would replace or delete the other's files.
+func (config *Config) overlappingRemoteDirs() []remoteDirOverlap {
+	type placement struct {
+		index   int
+		project string
+		dir     string
+	}
+	hostByName := config.HostIndex()
+	placementsByHost := make(map[string][]placement)
+	var hostOrder []string
+	for i, project := range config.Projects {
+		if ValidateDeploySubdir(project.EffectiveDeploySubdir()) != nil {
+			continue
+		}
+		for _, hostName := range project.Targets {
+			host, ok := hostByName[hostName]
+			if !ok || host.DeployDir == "" {
+				continue
+			}
+			if _, seen := placementsByHost[hostName]; !seen {
+				hostOrder = append(hostOrder, hostName)
+			}
+			placementsByHost[hostName] = append(placementsByHost[hostName], placement{i, project.Name, RemoteDir(host, project)})
+		}
+	}
+
+	var overlaps []remoteDirOverlap
+	for _, hostName := range hostOrder {
+		placements := placementsByHost[hostName]
+		for j := range placements {
+			for i := range j {
+				if placements[i].project == placements[j].project || !remoteDirsOverlap(placements[i].dir, placements[j].dir) {
+					continue
+				}
+				overlaps = append(overlaps, remoteDirOverlap{
+					field: fmt.Sprintf("projects[%d].deploy_subdir", placements[j].index),
+					message: fmt.Sprintf("remote directory %q overlaps project %q (%q) on host %q",
+						placements[j].dir, placements[i].project, placements[i].dir, hostName),
+				})
+			}
+		}
+	}
+	return overlaps
 }
 
 func (config *Config) BlockingIssues() []ValidationIssue {

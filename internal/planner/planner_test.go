@@ -617,3 +617,27 @@ func TestTriggerSourceValues(t *testing.T) {
 		}
 	}
 }
+
+// Without explicit watch_paths, a project must trigger on its own files even
+// when repo_subdir is the repo root or carries a trailing slash.
+func TestProjectMatchesChangedFiles_DefaultWatchPathForAnySubdirSpelling(t *testing.T) {
+	cases := []struct {
+		subdir  string
+		changed string
+	}{
+		{".", "compose.yml"},
+		{"./", "nested/file.conf"},
+		{"apps/web/", "apps/web/compose.yml"},
+		{"./apps/web", "apps/web/compose.yml"},
+	}
+	for _, tc := range cases {
+		project := config.Project{Name: "p", RepoSubdir: tc.subdir}
+		if !planner.ProjectMatchesChangedFiles(project, []string{tc.changed}) {
+			t.Errorf("repo_subdir %q did not match %q", tc.subdir, tc.changed)
+		}
+	}
+	project := config.Project{Name: "p", RepoSubdir: "apps/web/"}
+	if planner.ProjectMatchesChangedFiles(project, []string{"apps/other/compose.yml"}) {
+		t.Error("default watch path must not match a sibling project")
+	}
+}

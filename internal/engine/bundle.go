@@ -19,6 +19,10 @@ import (
 // ExtraFiles can be individual files or directories, directories are expanded recursively.
 func buildBundle(ctx context.Context, repo *mirror.Repo, sha string, project config.Project, tmpDir string) (*compose.Bundle, error) {
 	var files []compose.BundleFile
+	subdirPrefix := ""
+	if subdir := path.Clean(project.RepoSubdir); subdir != "." {
+		subdirPrefix = subdir + "/"
+	}
 	for _, name := range slices.Concat(project.ComposeFiles, project.ExtraFiles) {
 		gitPath := path.Join(project.RepoSubdir, name)
 		paths, err := repo.ListFiles(ctx, sha, gitPath)
@@ -33,7 +37,7 @@ func buildBundle(ctx context.Context, repo *mirror.Repo, sha string, project con
 			if err != nil {
 				return nil, fmt.Errorf("read %s@%s: %w", filePath, utils.ShortSha(sha), err)
 			}
-			remoteName := strings.TrimPrefix(filePath, project.RepoSubdir+"/")
+			remoteName := strings.TrimPrefix(filePath, subdirPrefix)
 			localPath := filepath.Join(tmpDir, remoteName)
 			if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
 				return nil, fmt.Errorf("mkdir for %s: %w", remoteName, err)

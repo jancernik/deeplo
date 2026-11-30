@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -17,6 +18,10 @@ import (
 type sshDialer struct{}
 
 var knownHostsMu sync.Mutex
+
+// Upper bound for the SSH handshake. The context alone may carry no deadline,
+// and a host that accepts TCP but never answers would otherwise block forever.
+var handshakeTimeout = 30 * time.Second
 
 func NewDialer() Dialer {
 	return &sshDialer{}
@@ -50,13 +55,42 @@ func (dialer *sshDialer) Dial(ctx context.Context, config DialConfig) (Connectio
 		return nil, fmt.Errorf("tcp dial %s: %w", address, err)
 	}
 
-	sshConn, channels, reqs, err := cryptossh.NewClientConn(netConnection, address, clientConfig)
+	sshConn, channels, reqs, err := handshake(ctx, netConnection, address, clientConfig)
 	if err != nil {
 		_ = netConnection.Close()
 		return nil, fmt.Errorf("ssh handshake with %s: %w", address, err)
 	}
 
 	return newConnection(cryptossh.NewClient(sshConn, channels, reqs)), nil
+}
+
+// Runs the SSH handshake bounded by ctx and handshakeTimeout.
+func handshake(ctx context.Context, netConnection net.Conn, address string, clientConfig *cryptossh.ClientConfig) (cryptossh.Conn, <-chan cryptossh.NewChannel, <-chan *cryptossh.Request, error) {
+	deadline := time.Now().Add(handshakeTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := netConnection.SetDeadline(deadline); err != nil {
+		return nil, nil, nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = netConnection.SetDeadline(time.Unix(1, 0)) })
+	sshConn, channels, reqs, err := cryptossh.NewClientConn(netConnection, address, clientConfig)
+	cancelled := !stop()
+	if err != nil {
+		if cancelled && ctx.Err() != nil {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+		return nil, nil, nil, err
+	}
+	if cancelled {
+		_ = sshConn.Close()
+		return nil, nil, nil, ctx.Err()
+	}
+	if err := netConnection.SetDeadline(time.Time{}); err != nil {
+		_ = sshConn.Close()
+		return nil, nil, nil, err
+	}
+	return sshConn, channels, reqs, nil
 }
 
 func buildHostKeyCallback(knownHostsFile string, policy string) (cryptossh.HostKeyCallback, error) {

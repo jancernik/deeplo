@@ -45,7 +45,7 @@ func printHistoryTable(cmd *cobra.Command, runs []*state.Deployment) error {
 		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
 			run.ID, run.Project, run.Host, formatStatus(run.Status),
 			shortCommit(run.CommitSha), run.TriggerSource,
-			formatRelativeTime(run.StartedAt),
+			formatRelativeTime(run.RecordedAt()),
 		)
 	}
 	return writer.Flush()

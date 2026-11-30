@@ -29,6 +29,7 @@ import (
 	"github.com/jancernik/deeplo/internal/repowatcher"
 	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/runner"
+	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/ssh"
 	"github.com/jancernik/deeplo/internal/state"
 	"github.com/jancernik/deeplo/internal/utils"
@@ -104,10 +105,10 @@ func (app *App) Run(ctx context.Context) error {
 	if err := app.store.Init(); err != nil {
 		return fmt.Errorf("init store: %w", err)
 	}
-	if stale, err := app.store.MarkStaleRunningDeploymentsFailed(); err != nil {
-		app.logger.Warn("could not mark stale deployments as failed", "err", err)
-	} else if stale > 0 {
-		app.logger.Warn("marked stale running deployments as failed", "count", stale)
+	if failed, cancelled, err := app.store.RecoverInterruptedRuns(); err != nil {
+		app.logger.Warn("could not settle interrupted runs", "err", err)
+	} else if failed+cancelled > 0 {
+		app.logger.Warn("settled runs interrupted by the previous shutdown", "failed", failed, "cancelled", cancelled)
 	}
 
 	reposDir := filepath.Join(app.env.DataPath, "repos")
@@ -175,15 +176,21 @@ func (app *App) Run(ctx context.Context) error {
 		engine.ReconcileProjectChanges(opsCtx, oldConfig, newConfig, app.store, app.deployHandler, app.logger)
 	}
 
-	onConfigReload := func(_, newConfig *config.Config) {
+	onConfigReload := func(oldConfig, newConfig *config.Config) {
 		app.watcher.restart(opsCtx, buildWatcher(newConfig, getConfig, app.env, app.reloader, app.deployHandler, reloadConfigRepo, app.store, sshEnv, app.logger))
 		app.logger.Info("watcher restarted with reloaded config")
 		app.reconcileLoop.Trigger()
+		// Deploys were paused while the old config was invalid, but watchers
+		// still recorded new commits as seen. Catch up on what they missed.
+		if len(oldConfig.BlockingIssues()) > 0 {
+			go engine.ResumeIncompleteDeploys(opsCtx, newConfig, app.store, resolveRepoMirror, app.deployHandler, app.logger)
+		}
 	}
 
 	app.reloader = newConfigReloader(app.env, &app.config, onConfigReload, app.logger)
 
-	app.deployHandler = engine.MakePushHandler(getConfig, app.env, app.runner, dialer, app.store, reporter, sshEnv, app.logger)
+	dispatcher := engine.NewDispatcher(getConfig, app.env, app.runner, dialer, app.store, reporter, sshEnv, app.logger)
+	app.deployHandler = dispatcher.Handle
 
 	previousConfig, err := bootstrap.LoadAppliedConfig(app.env.DataPath)
 	if err != nil {
@@ -230,18 +237,25 @@ func (app *App) Run(ctx context.Context) error {
 		app.reloader.StartLocal(intakeCtx)
 	}
 
-	app.adminServer = api.New(api.Config{
-		SocketPath: app.env.UnixSocket,
-		StartedAt:  startedAt,
-		Version:    build.Version,
+	operations := service.New(service.Config{
+		Env:        app.env,
 		GetConfig:  getConfig,
-		Bootstrap:  app.env,
 		Store:      app.store,
 		RunsDir:    logsDir,
-		OnReload:   app.reloader.Reload,
-		OnRefresh:  buildRefreshFunc(app.env, getConfig, app.logger),
-		OnProbe:    buildProbeFunc(app.env, getConfig),
-		OnDeploy:   buildDeployFunc(opsCtx, getConfig, app.store, getMirrorHead, app.deployHandler, app.logger),
+		Dialer:     dialer,
+		MirrorHead: getMirrorHead,
+		Dispatch:   dispatcher.Dispatch,
+		Reload:     app.reloader.Reload,
+		DeployCtx:  opsCtx,
+		Logger:     app.logger,
+	})
+
+	app.adminServer = api.New(api.Config{
+		SocketPath: app.env.UnixSocket,
+		AdminGroup: app.env.AdminGroup,
+		StartedAt:  startedAt,
+		Version:    build.Version,
+		Operations: operations,
 		Logger:     app.logger,
 	})
 	if err := app.adminServer.Start(); err != nil {

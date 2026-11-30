@@ -10,7 +10,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/jancernik/deeplo/internal/api"
@@ -52,37 +53,36 @@ func (client *Client) Deployments(ctx context.Context) (*api.DeploymentsResponse
 }
 
 func (client *Client) Runs(ctx context.Context, project, host string, limit int) (*api.RunsResponse, error) {
-	u := "/api/v1/runs"
-	var params []string
+	query := url.Values{}
 	if project != "" {
-		params = append(params, "project="+project)
+		query.Set("project", project)
 	}
 	if host != "" {
-		params = append(params, "host="+host)
+		query.Set("host", host)
 	}
 	if limit > 0 {
-		params = append(params, fmt.Sprintf("limit=%d", limit))
-	}
-	if len(params) > 0 {
-		u += "?" + strings.Join(params, "&")
+		query.Set("limit", strconv.Itoa(limit))
 	}
 	var resp api.RunsResponse
-	if err := client.get(ctx, u, &resp); err != nil {
+	if err := client.get(ctx, withQuery("/api/v1/runs", query), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
 }
 
 func (client *Client) RunLog(ctx context.Context, id string) (string, error) {
-	resp, err := client.do(ctx, http.MethodGet, "/api/v1/runs/"+id+"/log")
+	resp, err := client.do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(id)+"/log")
 	if err != nil {
 		return "", err
 	}
 	defer client.closeBody(resp)
-	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("run log not found: %s", id)
-	}
 	if resp.StatusCode != http.StatusOK {
+		if message := errorMessage(resp); message != "" {
+			return "", fmt.Errorf("%s", message)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return "", fmt.Errorf("run log not found: %s", id)
+		}
 		return "", fmt.Errorf("server error: %s", resp.Status)
 	}
 	data, err := io.ReadAll(resp.Body)
@@ -117,15 +117,22 @@ func (client *Client) Reload(ctx context.Context) (*api.ReloadResponse, error) {
 }
 
 func (client *Client) Deploy(ctx context.Context, project, host string) (*api.DeployResponse, error) {
-	path := "/api/v1/deploy?project=" + project
+	query := url.Values{"project": {project}}
 	if host != "" {
-		path += "&host=" + host
+		query.Set("host", host)
 	}
 	var resp api.DeployResponse
-	if err := client.post(ctx, path, &resp); err != nil {
+	if err := client.post(ctx, withQuery("/api/v1/deploy", query), &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
+}
+
+func withQuery(path string, query url.Values) string {
+	if len(query) == 0 {
+		return path
+	}
+	return path + "?" + query.Encode()
 }
 
 // Builds and sends a request to path, returns the response.
@@ -168,10 +175,8 @@ func (client *Client) post(ctx context.Context, path string, out any) error {
 
 func (client *Client) decode(resp *http.Response, out any) error {
 	if resp.StatusCode >= 400 {
-		var e struct{ Error string }
-		json.NewDecoder(resp.Body).Decode(&e) //nolint:errcheck
-		if e.Error != "" {
-			return fmt.Errorf("%s", e.Error)
+		if message := errorMessage(resp); message != "" {
+			return fmt.Errorf("%s", message)
 		}
 		return fmt.Errorf("server returned %s", resp.Status)
 	}
@@ -179,6 +184,15 @@ func (client *Client) decode(resp *http.Response, out any) error {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+// Returns the message from a JSON error body, or "" when there is none.
+func errorMessage(resp *http.Response) string {
+	var body struct{ Error string }
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return ""
+	}
+	return body.Error
 }
 
 func (client *Client) dialErr(err error) error {

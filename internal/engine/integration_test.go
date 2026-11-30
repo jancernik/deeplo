@@ -190,6 +190,7 @@ func setupIntegration(t *testing.T) *integrationEnv {
 	project := config.Project{
 		Name:         "app",
 		Repo:         "app-repo",
+		RepoSubdir:   ".",
 		ComposeFiles: []string{"compose.yaml"},
 		Targets:      []string{"h1"},
 		DeploySubdir: "app",
@@ -217,7 +218,7 @@ func setupIntegration(t *testing.T) *integrationEnv {
 	t.Cleanup(jobRunner.Stop)
 
 	dialer := ssh.NewDialer()
-	deployHandler := engine.MakePushHandler(getConfig, bootstrapConfig, jobRunner, dialer, store, reporter.Noop(), sshEnv, slog.Default())
+	deployHandler := engine.NewDispatcher(getConfig, bootstrapConfig, jobRunner, dialer, store, reporter.Noop(), sshEnv, slog.Default()).Handle
 
 	env := &integrationEnv{
 		store:           store,

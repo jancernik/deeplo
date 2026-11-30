@@ -228,3 +228,33 @@ func TestHandler_HeadRequest(t *testing.T) {
 		t.Errorf("Content-Type: got %q", ct)
 	}
 }
+
+// A run's log is started when it is queued and reopened when it executes.
+func TestOpen_AppendsToExistingLog(t *testing.T) {
+	dir := t.TempDir()
+	first, err := runlog.Open(dir, "1700000000-abcdef12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Println("Queued:   now")
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := runlog.Open(dir, "1700000000-abcdef12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Println("Started:  later")
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "1700000000-abcdef12.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "Queued:   now\nStarted:  later\n" {
+		t.Errorf("log = %q", data)
+	}
+}

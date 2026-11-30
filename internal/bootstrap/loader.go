@@ -120,7 +120,7 @@ func parseAndValidate(data []byte) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if errs := configData.Validate(); len(errs) > 0 {
+	if errs := configData.BlockingIssues(); len(errs) > 0 {
 		return nil, fmt.Errorf("invalid config %s: %s", errs[0].Field, errs[0].Message)
 	}
 	return configData, nil
@@ -138,7 +138,7 @@ func readCachedConfig(cachedConfig string, env *Config, logger *slog.Logger) (*C
 	if err != nil {
 		return nil, fmt.Errorf("config fetch failed and cached config is unparseable: %w", err)
 	}
-	if errs := configData.Validate(); len(errs) > 0 {
+	if errs := configData.BlockingIssues(); len(errs) > 0 {
 		return nil, fmt.Errorf("config fetch failed and cached config is invalid: %s: %s", errs[0].Field, errs[0].Message)
 	}
 	logger.Warn("using last-known-good cached config", "path", cachedConfig)

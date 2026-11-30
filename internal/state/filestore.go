@@ -35,6 +35,8 @@ func (store *FileStore) Init() error {
 	return nil
 }
 
+// Writes the run record to history. Executed runs also become the latest
+// deployment of their target; pending, skipped and cancelled runs do not.
 func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 	if deployment == nil {
 		return errors.New("deployment is nil")
@@ -46,9 +48,11 @@ func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 
-	runFilePath := filepath.Join(store.dataPath, "history", "runs", deployment.ID+".json")
-	if err := writeJSON(runFilePath, deployment); err != nil {
+	if err := writeJSON(store.runFilePath(deployment.ID), deployment); err != nil {
 		return fmt.Errorf("write run file %q: %w", deployment.ID, err)
+	}
+	if !deployment.Status.Executed() {
+		return nil
 	}
 	if err := store.updateProjectsIndex(deployment); err != nil {
 		return fmt.Errorf("update latest deployment for host %q project %q: %w", deployment.Host, deployment.Project, err)
@@ -111,14 +115,31 @@ func (store *FileStore) ListDeployments(project, host string, limit int) ([]*Dep
 		deployments = append(deployments, &deployment)
 	}
 
-	sort.Slice(deployments, func(i, j int) bool {
-		return deployments[i].StartedAt.After(deployments[j].StartedAt)
+	sort.SliceStable(deployments, func(i, j int) bool {
+		return deployments[i].RecordedAt().After(deployments[j].RecordedAt())
 	})
 
 	if limit > 0 && len(deployments) > limit {
 		deployments = deployments[:limit]
 	}
 	return deployments, errors.Join(parseErrors...)
+}
+
+// Returns the run record with id, or nil when there is none.
+func (store *FileStore) GetDeployment(id string) (*Deployment, error) {
+	if !ValidRunID.MatchString(id) {
+		return nil, fmt.Errorf("invalid run ID %q", id)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	var deployment Deployment
+	if err := readJSON(store.runFilePath(id), &deployment); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &deployment, nil
 }
 
 func (store *FileStore) GetLatestDeployment(project, host string) (*Deployment, error) {
@@ -200,44 +221,91 @@ func (store *FileStore) DeleteLatestDeployment(project, host string) (bool, erro
 	return true, nil
 }
 
-func (store *FileStore) MarkStaleRunningDeploymentsFailed() (int, error) {
+// Settles runs left unfinished by a previous daemon process: running runs
+// become failed, pending runs become cancelled. Call once at startup, before
+// any new run is queued.
+func (store *FileStore) RecoverInterruptedRuns() (failed, cancelled int, err error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+
+	now := time.Now().UTC()
+	settle := func(deployment *Deployment) bool {
+		switch deployment.Status {
+		case StatusRunning:
+			deployment.Status = StatusFailed
+			deployment.Error = "interrupted: daemon shutdown while deploy was in progress"
+		case StatusPending:
+			deployment.Status = StatusCancelled
+			deployment.Error = "interrupted: daemon stopped before the deploy started"
+		default:
+			return false
+		}
+		deployment.CompletedAt = &now
+		return true
+	}
+	count := func(deployment *Deployment) {
+		if deployment.Status == StatusFailed {
+			failed++
+		} else {
+			cancelled++
+		}
+	}
+
+	settledByID := make(map[string]*Deployment)
+	runsDirectoryPath := filepath.Join(store.dataPath, "history", "runs")
+	dirEntries, err := os.ReadDir(runsDirectoryPath)
+	if err != nil && !os.IsNotExist(err) {
+		return 0, 0, fmt.Errorf("read runs directory: %w", err)
+	}
+	for _, dirEntry := range dirEntries {
+		if dirEntry.IsDir() || !strings.HasSuffix(dirEntry.Name(), ".json") {
+			continue
+		}
+		var deployment Deployment
+		if err := readJSON(filepath.Join(runsDirectoryPath, dirEntry.Name()), &deployment); err != nil {
+			continue
+		}
+		if validateDeploymentRecord(&deployment) != nil || !settle(&deployment) {
+			continue
+		}
+		if err := writeJSON(store.runFilePath(deployment.ID), &deployment); err != nil {
+			return failed, cancelled, fmt.Errorf("update run file %q: %w", deployment.ID, err)
+		}
+		settledByID[deployment.ID] = &deployment
+		count(&deployment)
+	}
 
 	projectsFilePath := filepath.Join(store.dataPath, "state", "projects.json")
 	var latestDeployments map[string]*Deployment
 	if err := readJSON(projectsFilePath, &latestDeployments); err != nil {
 		if os.IsNotExist(err) {
-			return 0, nil
+			return failed, cancelled, nil
 		}
-		return 0, fmt.Errorf("read projects index: %w", err)
+		return failed, cancelled, fmt.Errorf("read projects index: %w", err)
 	}
-
-	var updated int
-	now := time.Now().UTC()
+	indexChanged := false
 	for key, deployment := range latestDeployments {
-		if deployment.Status != StatusRunning {
+		if settledDeployment, ok := settledByID[deployment.ID]; ok {
+			latestDeployments[key] = settledDeployment
+			indexChanged = true
 			continue
 		}
-		deployment.Status = StatusFailed
-		deployment.Error = "interrupted: daemon shutdown while deploy was in progress"
-		deployment.CompletedAt = &now
-		latestDeployments[key] = deployment
-
-		runFilePath := filepath.Join(store.dataPath, "history", "runs", deployment.ID+".json")
-		if err := writeJSON(runFilePath, deployment); err != nil {
-			return updated, fmt.Errorf("update run file %q: %w", deployment.ID, err)
+		// The run file may be gone, for example removed by log retention.
+		if settle(deployment) {
+			if err := writeJSON(store.runFilePath(deployment.ID), deployment); err != nil {
+				return failed, cancelled, fmt.Errorf("update run file %q: %w", deployment.ID, err)
+			}
+			count(deployment)
+			indexChanged = true
 		}
-		updated++
 	}
-
-	if updated == 0 {
-		return 0, nil
+	if !indexChanged {
+		return failed, cancelled, nil
 	}
 	if err := writeJSON(projectsFilePath, latestDeployments); err != nil {
-		return updated, fmt.Errorf("write projects index: %w", err)
+		return failed, cancelled, fmt.Errorf("write projects index: %w", err)
 	}
-	return updated, nil
+	return failed, cancelled, nil
 }
 
 func (store *FileStore) SaveRepoState(repoState *RepoState) error {
@@ -267,6 +335,10 @@ func (store *FileStore) GetRepoState(repoName, branch string) (*RepoState, error
 		return nil, err
 	}
 	return &repoState, nil
+}
+
+func (store *FileStore) runFilePath(id string) string {
+	return filepath.Join(store.dataPath, "history", "runs", id+".json")
 }
 
 func (store *FileStore) repoStatePath(repoName, branch string) string {

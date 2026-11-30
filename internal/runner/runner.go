@@ -3,6 +3,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -83,13 +84,13 @@ func (runner *Runner) Start() {
 
 func (runner *Runner) Submit(ctx context.Context, job Job) error {
 	if runner.stopped.Load() {
-		return fmt.Errorf("runner stopped")
+		return errRunnerStopped
 	}
 	select {
 	case runner.jobChannel <- jobEntry{job: job, ctx: ctx}:
 		return nil
 	case <-runner.stopChannel:
-		return fmt.Errorf("runner stopped")
+		return errRunnerStopped
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -99,6 +100,8 @@ func (runner *Runner) Results() <-chan Result {
 	return runner.results
 }
 
+// Stops accepting jobs and waits for running ones. Jobs that have not started
+// yet are not run; each still gets its OnComplete with a "runner stopped" error.
 func (runner *Runner) Stop() {
 	runner.stopOnce.Do(func() {
 		runner.stopped.Store(true)
@@ -108,8 +111,9 @@ func (runner *Runner) Stop() {
 		dropped := 0
 		for {
 			select {
-			case <-runner.jobChannel:
+			case entry := <-runner.jobChannel:
 				dropped++
+				runner.finish(entry.job, errRunnerStopped, 0)
 			default:
 				if dropped > 0 {
 					runner.logger.Warn("dropped queued jobs on shutdown", "count", dropped)
@@ -120,6 +124,8 @@ func (runner *Runner) Stop() {
 		}
 	})
 }
+
+var errRunnerStopped = errors.New("runner stopped")
 
 func (runner *Runner) dispatch() {
 	defer runner.waitGroup.Done()
@@ -137,33 +143,32 @@ func (runner *Runner) dispatch() {
 	}
 }
 
+// Waits for the job's slots, narrowest first, so a job blocked on a busy host
+// or project does not hold a global worker slot that other hosts could use.
 func (runner *Runner) execute(entry jobEntry) {
 	job := entry.job
 	ctx := entry.ctx
 
 	runner.logger.Debug("job pending", "id", job.ID, "project", job.Project, "host", job.Host)
 
-	if err := ctx.Err(); err != nil {
+	if err := runner.startable(ctx); err != nil {
 		runner.finish(job, err, 0)
 		return
 	}
 
-	select {
-	case runner.globalSemaphore <- struct{}{}:
-	case <-runner.stopChannel:
-		runner.finish(job, fmt.Errorf("runner stopped"), 0)
-		return
-	case <-ctx.Done():
-		runner.finish(job, ctx.Err(), 0)
+	lockKey := job.Project + "\x00" + job.Host
+	unlock, err := runner.projectLock.Lock(ctx, lockKey, runner.stopChannel)
+	if err != nil {
+		runner.finish(job, fmt.Errorf("acquire project lock: %w", err), 0)
 		return
 	}
-	defer func() { <-runner.globalSemaphore }()
+	defer unlock()
 
 	hostSemaphore := runner.getHostSemaphore(job.Host)
 	select {
 	case hostSemaphore <- struct{}{}:
 	case <-runner.stopChannel:
-		runner.finish(job, fmt.Errorf("runner stopped"), 0)
+		runner.finish(job, errRunnerStopped, 0)
 		return
 	case <-ctx.Done():
 		runner.finish(job, ctx.Err(), 0)
@@ -171,15 +176,20 @@ func (runner *Runner) execute(entry jobEntry) {
 	}
 	defer func() { <-hostSemaphore }()
 
-	lockKey := job.Project + "\x00" + job.Host
-	unlock, err := runner.projectLock.Lock(ctx, lockKey)
-	if err != nil {
-		runner.finish(job, fmt.Errorf("acquire project lock: %w", err), 0)
+	select {
+	case runner.globalSemaphore <- struct{}{}:
+	case <-runner.stopChannel:
+		runner.finish(job, errRunnerStopped, 0)
+		return
+	case <-ctx.Done():
+		runner.finish(job, ctx.Err(), 0)
 		return
 	}
-	defer unlock()
+	defer func() { <-runner.globalSemaphore }()
 
-	if err := ctx.Err(); err != nil {
+	// A select with several ready cases picks one at random, so a slot may
+	// have been taken after Stop. Check again before starting.
+	if err := runner.startable(ctx); err != nil {
 		runner.finish(job, err, 0)
 		return
 	}
@@ -195,6 +205,13 @@ func (runner *Runner) execute(entry jobEntry) {
 		runner.logger.Info("job completed", "id", job.ID, "duration", duration)
 	}
 	runner.finish(job, err, duration)
+}
+
+func (runner *Runner) startable(ctx context.Context) error {
+	if runner.stopped.Load() {
+		return errRunnerStopped
+	}
+	return ctx.Err()
 }
 
 func (runner *Runner) finish(job Job, err error, duration time.Duration) {
