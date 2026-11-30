@@ -50,7 +50,7 @@ A run is recorded when it is queued, so history also lists runs that have not st
 | `skipped`   | Not needed when its turn came, for example the target was removed |
 | `cancelled` | The daemon stopped before the run started                         |
 
-`deploys state` only shows runs that reached the host.
+Removing a target from the config, or changing its remote directory, records a teardown run with the trigger `removal`. `deploys state` only shows deploys that reached the host.
 
 ### `deeplo health`
 

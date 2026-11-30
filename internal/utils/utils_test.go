@@ -126,3 +126,36 @@ func TestAtomicWrite_RenameFailureCleansUp(t *testing.T) {
 		t.Fatalf("temp file not cleaned up, dir contains %v", names)
 	}
 }
+
+func TestAtomicWrite_ReplacesContentWithMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, perm := range []os.FileMode{0640, 0600} {
+		if err := AtomicWrite(path, []byte("new"), perm); err != nil {
+			t.Fatalf("AtomicWrite: %v", err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != perm {
+			t.Errorf("mode = %v, want %v", info.Mode().Perm(), perm)
+		}
+	}
+	if data, _ := os.ReadFile(path); string(data) != "new" {
+		t.Errorf("content = %q", data)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("temp files left behind: %v", entries)
+	}
+}
+
+func TestAtomicWrite_MissingDirFails(t *testing.T) {
+	if err := AtomicWrite(filepath.Join(t.TempDir(), "missing", "f"), []byte("x"), 0600); err == nil {
+		t.Fatal("expected an error")
+	}
+}

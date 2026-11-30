@@ -35,8 +35,8 @@ func (store *FileStore) Init() error {
 	return nil
 }
 
-// Writes the run record to history. Executed runs also become the latest
-// deployment of their target; pending, skipped and cancelled runs do not.
+// Writes the run record to history. Executed deploys also become the latest
+// deployment of their target; other runs and teardowns do not.
 func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 	if deployment == nil {
 		return errors.New("deployment is nil")
@@ -51,7 +51,7 @@ func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 	if err := writeJSON(store.runFilePath(deployment.ID), deployment); err != nil {
 		return fmt.Errorf("write run file %q: %w", deployment.ID, err)
 	}
-	if !deployment.Status.Executed() {
+	if !deployment.Status.Executed() || deployment.Kind != KindDeploy {
 		return nil
 	}
 	if err := store.updateProjectsIndex(deployment); err != nil {
@@ -233,7 +233,7 @@ func (store *FileStore) RecoverInterruptedRuns() (failed, cancelled int, err err
 		switch deployment.Status {
 		case StatusRunning:
 			deployment.Status = StatusFailed
-			deployment.Error = "interrupted: daemon shutdown while deploy was in progress"
+			deployment.Error = "interrupted: daemon shutdown while the run was in progress"
 		case StatusPending:
 			deployment.Status = StatusCancelled
 			deployment.Error = "interrupted: daemon stopped before the deploy started"
