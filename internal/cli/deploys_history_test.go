@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runHistory runs `deploys history` against the daemon at sock.
@@ -88,5 +89,27 @@ func TestHistoryForwardsProjectAndHostFilters(t *testing.T) {
 	}
 	if gotHost != "web-1" {
 		t.Errorf("history: host filter = %q, want %q", gotHost, "web-1")
+	}
+}
+
+// A pending run has no started_at, so WHEN falls back to the queue time.
+func TestHistoryPendingRunUsesQueueTime(t *testing.T) {
+	queuedAt := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/runs", serveJSON(map[string]any{
+		"runs": []map[string]any{{
+			"id": "1744660003-a3f2bc91", "project": "api", "host": "web-1",
+			"status": "pending", "commit_sha": "a3f2bc91deadbeef",
+			"trigger_source": "redeploy", "queued_at": queuedAt,
+		}},
+	}))
+
+	out, err := runHistory(t, startFakeDaemon(t, mux))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := strings.Split(strings.TrimSpace(out), "\n")[1]
+	if !strings.Contains(row, "pending") || !strings.HasSuffix(row, "5m ago") {
+		t.Errorf("row = %q, want pending queued 5m ago", row)
 	}
 }

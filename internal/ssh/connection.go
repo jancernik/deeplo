@@ -45,7 +45,7 @@ func (connection *sshConnection) Run(ctx context.Context, cmd string) (stdout, s
 	case <-ctx.Done():
 		_ = session.Signal(cryptossh.SIGTERM)
 		_ = session.Close()
-		<-done
+		<-done //nolint:errcheck
 		return stdoutBuffer.String(), stderrBuffer.String(), ctx.Err()
 	}
 }

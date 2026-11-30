@@ -13,13 +13,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/compose"
+	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
-// newTestServer builds a Server with a real FileStore in a temp dir and returns
+// Wraps a real Service over a temp FileStore. Remote operations can be
+// replaced per test; unset ones fall through to the Service.
+type fakeOps struct {
+	*service.Service
+	store      *state.FileStore
+	containers func(context.Context) []service.HostContainers
+	probe      func(context.Context) []service.HostProbe
+	reload     func(context.Context) error
+	deploy     func(context.Context, string, string) ([]engine.QueuedRun, error)
+}
+
+func (ops *fakeOps) Containers(ctx context.Context) []service.HostContainers {
+	if ops.containers != nil {
+		return ops.containers(ctx)
+	}
+	return ops.Service.Containers(ctx)
+}
+
+func (ops *fakeOps) Probe(ctx context.Context) []service.HostProbe {
+	if ops.probe != nil {
+		return ops.probe(ctx)
+	}
+	return ops.Service.Probe(ctx)
+}
+
+func (ops *fakeOps) Reload(ctx context.Context) error {
+	if ops.reload != nil {
+		return ops.reload(ctx)
+	}
+	return ops.Service.Reload(ctx)
+}
+
+func (ops *fakeOps) Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error) {
+	if ops.deploy != nil {
+		return ops.deploy(ctx, project, host)
+	}
+	return ops.Service.Deploy(ctx, project, host)
+}
+
+// newTestServer builds a Server over a real FileStore in a temp dir and returns
 // it together with the runs dir so individual tests can seed log files. The
-// optional mutate hook lets a test override Config fields (OnReload, etc.).
-func newTestServer(t *testing.T, mutate func(*Config)) (*Server, string) {
+// optional mutate hook lets a test replace operations.
+func newTestServer(t *testing.T, mutate func(*fakeOps)) (*Server, string) {
 	t.Helper()
 	dataDir := t.TempDir()
 	runsDir := filepath.Join(dataDir, "runs")
@@ -30,18 +72,22 @@ func newTestServer(t *testing.T, mutate func(*Config)) (*Server, string) {
 	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	serverConfig := Config{
-		StartedAt: time.Now().Add(-90 * time.Second),
-		Version:   "1.2.3",
-		Store:     store,
-		RunsDir:   runsDir,
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
+	ops := &fakeOps{Service: service.New(service.Config{Store: store, RunsDir: runsDir, Logger: logger}), store: store}
 	if mutate != nil {
-		mutate(&serverConfig)
+		mutate(ops)
 	}
-	return New(serverConfig), runsDir
+	return New(Config{
+		StartedAt:  time.Now().Add(-90 * time.Second),
+		Version:    "1.2.3",
+		Operations: ops,
+		Logger:     logger,
+	}), runsDir
+}
+
+func storeOf(server *Server) *state.FileStore {
+	return server.config.Operations.(*fakeOps).store
 }
 
 // do issues a request through the server's full mux so routing is exercised too.
@@ -100,8 +146,8 @@ func TestHandleHealth(t *testing.T) {
 func TestHandleDeployments(t *testing.T) {
 	server, _ := newTestServer(t, nil)
 	now := time.Now()
-	seedDeployment(t, server.config.Store, "1-aaaaaaaa", "web", "prod", now)
-	seedDeployment(t, server.config.Store, "2-bbbbbbbb", "api", "prod", now)
+	seedDeployment(t, storeOf(server), "1-aaaaaaaa", "web", "prod", now)
+	seedDeployment(t, storeOf(server), "2-bbbbbbbb", "api", "prod", now)
 
 	recorder := do(t, server, http.MethodGet, "/api/v1/deployments")
 	if recorder.Code != http.StatusOK {
@@ -116,9 +162,9 @@ func TestHandleDeployments(t *testing.T) {
 func TestHandleRuns_FilterAndLimit(t *testing.T) {
 	server, _ := newTestServer(t, nil)
 	base := time.Now()
-	seedDeployment(t, server.config.Store, "1-aaaaaaaa", "web", "prod", base.Add(-3*time.Minute))
-	seedDeployment(t, server.config.Store, "2-bbbbbbbb", "web", "prod", base.Add(-2*time.Minute))
-	seedDeployment(t, server.config.Store, "3-cccccccc", "api", "prod", base.Add(-1*time.Minute))
+	seedDeployment(t, storeOf(server), "1-aaaaaaaa", "web", "prod", base.Add(-3*time.Minute))
+	seedDeployment(t, storeOf(server), "2-bbbbbbbb", "web", "prod", base.Add(-2*time.Minute))
+	seedDeployment(t, storeOf(server), "3-cccccccc", "api", "prod", base.Add(-1*time.Minute))
 
 	// Filter by project.
 	recorder := do(t, server, http.MethodGet, "/api/v1/runs?project=web&host=prod")
@@ -147,7 +193,7 @@ func TestHandleRuns_FilterAndLimit(t *testing.T) {
 // limit is ignored rather than rejected, falling back to the default.
 func TestHandleRuns_InvalidLimitFallsBack(t *testing.T) {
 	server, _ := newTestServer(t, nil)
-	seedDeployment(t, server.config.Store, "1-aaaaaaaa", "web", "prod", time.Now())
+	seedDeployment(t, storeOf(server), "1-aaaaaaaa", "web", "prod", time.Now())
 
 	for _, target := range []string{
 		"/api/v1/runs?limit=abc",
@@ -198,50 +244,41 @@ func TestHandleRunLog_NotFound(t *testing.T) {
 	}
 }
 
-func TestHandleRefresh_Unavailable(t *testing.T) {
-	server, _ := newTestServer(t, nil) // OnRefresh nil
-	recorder := do(t, server, http.MethodPost, "/api/v1/refresh")
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
-	}
-}
-
-func TestHandleRefresh_ReturnsHosts(t *testing.T) {
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnRefresh = func(context.Context) []RefreshHost {
-			return []RefreshHost{{
-				Host: "prod",
-				Projects: []RefreshProject{{
-					Project:  "web",
-					Services: []RefreshService{{Service: "app", State: "running", Status: "Up"}},
+// The refresh JSON is the CLI's contract: errors as strings, services null
+// when a project has none, projects omitted when the host was unreachable.
+func TestHandleRefresh_WireFormat(t *testing.T) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.containers = func(context.Context) []service.HostContainers {
+			return []service.HostContainers{
+				{Host: "prod", Projects: []service.ProjectContainers{
+					{Project: "web", Services: []compose.ServiceStatus{{Service: "app", State: "running", Status: "Up", Health: "healthy"}}},
+					{Project: "empty"},
+					{Project: "broken", Err: errors.New("compose ps: exit status 1")},
 				}},
-			}}
+				{Host: "stage", Err: errors.New("SSH dial: timeout")},
+			}
 		}
 	})
 	recorder := do(t, server, http.MethodPost, "/api/v1/refresh")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
-	body := decode[RefreshResponse](t, recorder)
-	if len(body.Hosts) != 1 || body.Hosts[0].Host != "prod" {
-		t.Fatalf("unexpected hosts: %+v", body.Hosts)
+	want := `{"hosts":[{"host":"prod","projects":[` +
+		`{"project":"web","services":[{"service":"app","state":"running","status":"Up"}]},` +
+		`{"project":"empty","services":null},` +
+		`{"project":"broken","error":"compose ps: exit status 1","services":null}]},` +
+		`{"host":"stage","error":"SSH dial: timeout"}]}` + "\n"
+	if got := recorder.Body.String(); got != want {
+		t.Errorf("body:\n got  %s\n want %s", got, want)
 	}
 }
 
-func TestHandleProbe_Unavailable(t *testing.T) {
-	server, _ := newTestServer(t, nil) // OnProbe nil
-	recorder := do(t, server, http.MethodPost, "/api/v1/probe")
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
-	}
-}
-
-func TestHandleProbe_ReturnsHosts(t *testing.T) {
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnProbe = func(context.Context) []ProbeHost {
-			return []ProbeHost{
-				{Host: "prod", Address: "10.0.0.1", OK: true},
-				{Host: "stage", Address: "10.0.0.2", Error: "dial timeout"},
+func TestHandleProbe_WireFormat(t *testing.T) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.probe = func(context.Context) []service.HostProbe {
+			return []service.HostProbe{
+				{Host: "prod", Address: "10.0.0.1"},
+				{Host: "stage", Address: "10.0.0.2", Err: errors.New("dial timeout")},
 			}
 		}
 	})
@@ -249,30 +286,28 @@ func TestHandleProbe_ReturnsHosts(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
-	body := decode[ProbeResponse](t, recorder)
-	if len(body.Hosts) != 2 || !body.Hosts[0].OK || body.Hosts[1].Error != "dial timeout" {
-		t.Fatalf("unexpected hosts: %+v", body.Hosts)
+	want := `{"hosts":[{"host":"prod","address":"10.0.0.1","ok":true},` +
+		`{"host":"stage","address":"10.0.0.2","ok":false,"error":"dial timeout"}]}` + "\n"
+	if got := recorder.Body.String(); got != want {
+		t.Errorf("body:\n got  %s\n want %s", got, want)
 	}
 }
 
-// TestHandleReload_Unavailable verifies a nil OnReload still returns 200 with an
-// explanatory message rather than an error (reload is simply not configured).
-func TestHandleReload_Unavailable(t *testing.T) {
+func TestHandleReload_NoReloader(t *testing.T) {
 	server, _ := newTestServer(t, nil)
 	recorder := do(t, server, http.MethodPost, "/api/v1/reload")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
-	body := decode[ReloadResponse](t, recorder)
-	if !body.OK {
+	if body := decode[ReloadResponse](t, recorder); !body.OK {
 		t.Error("OK = false, want true")
 	}
 }
 
 func TestHandleReload_Success(t *testing.T) {
 	called := false
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnReload = func(context.Context) error {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.reload = func(context.Context) error {
 			called = true
 			return nil
 		}
@@ -282,13 +317,13 @@ func TestHandleReload_Success(t *testing.T) {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
 	if !called {
-		t.Error("OnReload was not invoked")
+		t.Error("Reload was not invoked")
 	}
 }
 
 func TestHandleReload_Error(t *testing.T) {
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnReload = func(context.Context) error {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.reload = func(context.Context) error {
 			return errors.New("bad config")
 		}
 	})
@@ -302,18 +337,10 @@ func TestHandleReload_Error(t *testing.T) {
 	}
 }
 
-func TestHandleDeploy_Unavailable(t *testing.T) {
-	server, _ := newTestServer(t, nil) // OnDeploy nil
-	recorder := do(t, server, http.MethodPost, "/api/v1/deploy?project=web")
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
-	}
-}
-
 func TestHandleDeploy_MissingProject(t *testing.T) {
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnDeploy = func(context.Context, string, string) ([]string, error) {
-			t.Fatal("OnDeploy must not be called when project is missing")
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.deploy = func(context.Context, string, string) ([]engine.QueuedRun, error) {
+			t.Fatal("Deploy must not be called when project is missing")
 			return nil, nil
 		}
 	})
@@ -325,10 +352,13 @@ func TestHandleDeploy_MissingProject(t *testing.T) {
 
 func TestHandleDeploy_Success(t *testing.T) {
 	var gotProject, gotHost string
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnDeploy = func(_ context.Context, project, host string) ([]string, error) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.deploy = func(_ context.Context, project, host string) ([]engine.QueuedRun, error) {
 			gotProject, gotHost = project, host
-			return []string{"web/prod"}, nil
+			return []engine.QueuedRun{
+				{ID: "1700000000-aaaaaaaa", Project: "web", Host: "prod"},
+				{ID: "1700000000-bbbbbbbb", Project: "web", Host: "edge", Joined: true},
+			}, nil
 		}
 	})
 	recorder := do(t, server, http.MethodPost, "/api/v1/deploy?project=web&host=prod")
@@ -336,17 +366,19 @@ func TestHandleDeploy_Success(t *testing.T) {
 		t.Fatalf("status = %d, want 202", recorder.Code)
 	}
 	if gotProject != "web" || gotHost != "prod" {
-		t.Errorf("OnDeploy got (%q, %q), want (web, prod)", gotProject, gotHost)
+		t.Errorf("Deploy got (%q, %q), want (web, prod)", gotProject, gotHost)
 	}
-	body := decode[DeployResponse](t, recorder)
-	if len(body.Targets) != 1 || body.Targets[0] != "web/prod" {
-		t.Errorf("targets = %v, want [web/prod]", body.Targets)
+	want := `{"targets":["web/prod","web/edge"],"runs":[` +
+		`{"id":"1700000000-aaaaaaaa","project":"web","host":"prod"},` +
+		`{"id":"1700000000-bbbbbbbb","project":"web","host":"edge","joined":true}]}` + "\n"
+	if got := recorder.Body.String(); got != want {
+		t.Errorf("body:\n got  %s\n want %s", got, want)
 	}
 }
 
 func TestHandleDeploy_Error(t *testing.T) {
-	server, _ := newTestServer(t, func(serverConfig *Config) {
-		serverConfig.OnDeploy = func(context.Context, string, string) ([]string, error) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.deploy = func(context.Context, string, string) ([]engine.QueuedRun, error) {
 			return nil, errors.New("unknown project")
 		}
 	})

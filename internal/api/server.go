@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -12,23 +13,29 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jancernik/deeplo/internal/bootstrap"
-	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
+// The operations the admin API exposes, implemented by *service.Service.
+type Operations interface {
+	LatestDeployments() ([]*state.Deployment, error)
+	Runs(project, host string, limit int) ([]*state.Deployment, error)
+	OpenRunLog(id string) (io.ReadCloser, error)
+	Containers(ctx context.Context) []service.HostContainers
+	Probe(ctx context.Context) []service.HostProbe
+	Reload(ctx context.Context) error
+	Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error)
+}
+
 type Config struct {
 	SocketPath string
+	// Group given access to the socket. Empty keeps the default ownership.
+	AdminGroup string
 	StartedAt  time.Time
 	Version    string
-	GetConfig  func() *config.Config
-	Bootstrap  *bootstrap.Config
-	Store      *state.FileStore
-	RunsDir    string
-	OnReload   func(ctx context.Context) error
-	OnRefresh  func(ctx context.Context) []RefreshHost
-	OnProbe    func(ctx context.Context) []ProbeHost
-	OnDeploy   func(ctx context.Context, project, host string) ([]string, error)
+	Operations Operations
 	Logger     *slog.Logger
 }
 
@@ -79,8 +86,7 @@ func (server *Server) Start() error {
 
 	// Optionally hand the socket (and its directory) to an operator group so a
 	// non-root operator can reach it without joining the daemon's own group.
-	if server.config.Bootstrap != nil && server.config.Bootstrap.AdminGroup != "" {
-		group := server.config.Bootstrap.AdminGroup
+	if group := server.config.AdminGroup; group != "" {
 		if err := chownToGroup(server.config.SocketPath, group); err != nil {
 			server.config.Logger.Warn("could not set admin socket group", "group", group, "err", err)
 		}

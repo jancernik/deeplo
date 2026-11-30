@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jancernik/deeplo/internal/api"
 )
 
 func DeployCmd() *cobra.Command {
@@ -15,7 +17,8 @@ func DeployCmd() *cobra.Command {
 		Short: "Force a deploy of a project at its current HEAD commit",
 		Long: `Queue an immediate deploy for a project.
 
-The deploy runs asynchronously in the daemon.
+The deploy runs asynchronously in the daemon and prints one run ID per host.
+A host that already has the same deploy queued reuses that run.
 Use 'deeplo deploys history' to monitor progress.
 Use 'deeplo deploys logs <run-id>' to inspect output.`,
 		Args: exactArg("project", "see your config for project names"),
@@ -24,11 +27,33 @@ Use 'deeplo deploys logs <run-id>' to inspect output.`,
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Queued: %s\n", strings.Join(resp.Targets, ", ")) //nolint:errcheck
+			printQueuedRuns(cmd, resp)
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&host, "host", "", "deploy to this host only (default: all hosts)")
 	return cmd
+}
+
+func printQueuedRuns(cmd *cobra.Command, resp *api.DeployResponse) {
+	out := cmd.OutOrStdout()
+	if len(resp.Runs) == 0 {
+		fmt.Fprintf(out, "Queued: %s\n", strings.Join(resp.Targets, ", ")) //nolint:errcheck
+		return
+	}
+	writer := newTabWriter(out)
+	for _, run := range resp.Runs {
+		label := "Queued"
+		if run.Joined {
+			label = "Already queued"
+		}
+		fmt.Fprintf(writer, "%s\t%s/%s\t%s\n", label, run.Project, run.Host, run.ID) //nolint:errcheck
+	}
+	_ = writer.Flush()
+	runID := "<run-id>"
+	if len(resp.Runs) == 1 {
+		runID = resp.Runs[0].ID
+	}
+	fmt.Fprintf(out, "Run 'deeplo deploys logs %s' to inspect output.\n", runID) //nolint:errcheck
 }

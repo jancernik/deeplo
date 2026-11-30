@@ -83,11 +83,7 @@ func Plan(deployConfig *config.Config, event RepoEvent) []DeployTarget {
 		if project.Repo != event.RepoName {
 			continue
 		}
-		watchPaths := project.WatchPaths
-		if len(watchPaths) == 0 && project.RepoSubdir != "" {
-			watchPaths = []string{project.RepoSubdir + "/**"}
-		}
-		if !filesMatchProject(watchPaths, event.ChangedFiles) {
+		if !ProjectMatchesChangedFiles(project, event.ChangedFiles) {
 			continue
 		}
 		repo, ok := repoByName[project.Repo]
@@ -105,14 +101,9 @@ func Plan(deployConfig *config.Config, event RepoEvent) []DeployTarget {
 	return targets
 }
 
-// Reports whether changedFiles touch project's watched paths, applying the same
-// RepoSubdir default as Plan.
+// Reports whether changedFiles touch project's watched paths.
 func ProjectMatchesChangedFiles(project config.Project, changedFiles []string) bool {
-	watchPaths := project.WatchPaths
-	if len(watchPaths) == 0 && project.RepoSubdir != "" {
-		watchPaths = []string{project.RepoSubdir + "/**"}
-	}
-	return filesMatchProject(watchPaths, changedFiles)
+	return filesMatchProject(project.EffectiveWatchPaths(), changedFiles)
 }
 
 func filesMatchProject(watchPaths, changedFiles []string) bool {

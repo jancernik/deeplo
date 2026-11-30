@@ -1,14 +1,12 @@
 package runlog
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
-
-	"github.com/jancernik/deeplo/internal/state"
 )
 
 // Returns an http.Handler that serves run log files from dir.
@@ -31,15 +29,9 @@ func Handler(dir string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if !state.ValidRunID.MatchString(id) {
-			http.NotFound(w, r)
-			return
-		}
-
-		logPath := filepath.Join(dir, id+".log")
-		f, err := os.Open(logPath)
+		f, err := OpenFile(dir, id)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, ErrInvalidRunID) || errors.Is(err, fs.ErrNotExist) {
 				http.NotFound(w, r)
 				return
 			}

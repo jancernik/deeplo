@@ -2,26 +2,38 @@
 package runlog
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/jancernik/deeplo/internal/state"
 )
+
+var ErrInvalidRunID = errors.New("invalid run ID format")
+
+// Opens the log for run id in dir. A missing log wraps fs.ErrNotExist.
+func OpenFile(dir, id string) (*os.File, error) {
+	if !state.ValidRunID.MatchString(id) {
+		return nil, ErrInvalidRunID
+	}
+	return os.Open(filepath.Join(dir, id+".log"))
+}
 
 type RunLog struct {
 	file  *os.File
 	mutex sync.Mutex
 }
 
-// Creates a new run log file at dir/id.log.
-// It creates dir if it does not exist.
+// Opens dir/id.log for appending, creating dir and the file when missing.
 func Open(dir, id string) (*RunLog, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("create run log dir: %w", err)
 	}
 	path := filepath.Join(dir, id+".log")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("open run log: %w", err)
 	}

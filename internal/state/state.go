@@ -6,11 +6,19 @@ import "time"
 type DeploymentStatus string
 
 const (
-	StatusPending DeploymentStatus = "pending"
-	StatusRunning DeploymentStatus = "running"
-	StatusSuccess DeploymentStatus = "success"
-	StatusFailed  DeploymentStatus = "failed"
+	StatusPending   DeploymentStatus = "pending"
+	StatusRunning   DeploymentStatus = "running"
+	StatusSuccess   DeploymentStatus = "success"
+	StatusFailed    DeploymentStatus = "failed"
+	StatusSkipped   DeploymentStatus = "skipped"
+	StatusCancelled DeploymentStatus = "cancelled"
 )
+
+// Reports whether the run reached the host. Only executed runs become the
+// latest deployment of their target.
+func (status DeploymentStatus) Executed() bool {
+	return status == StatusRunning || status == StatusSuccess || status == StatusFailed
+}
 
 type Deployment struct {
 	ID            string           `json:"id"`
@@ -20,12 +28,22 @@ type Deployment struct {
 	Branch        string           `json:"branch"`
 	Status        DeploymentStatus `json:"status"`
 	TriggerSource string           `json:"trigger_source,omitempty"`
-	StartedAt     time.Time        `json:"started_at"`
+	QueuedAt      time.Time        `json:"queued_at,omitzero"`
+	StartedAt     time.Time        `json:"started_at,omitzero"`
 	CompletedAt   *time.Time       `json:"completed_at,omitempty"`
 	Error         string           `json:"error,omitempty"`
 	ReportToken   string           `json:"report_token,omitempty"`
 	ReportStatus  string           `json:"report_status,omitempty"`
 	ReportError   string           `json:"report_error,omitempty"`
+}
+
+// Returns when the run was queued, or when it started for records that
+// predate queue tracking.
+func (deployment *Deployment) RecordedAt() time.Time {
+	if !deployment.QueuedAt.IsZero() {
+		return deployment.QueuedAt
+	}
+	return deployment.StartedAt
 }
 
 type RepoState struct {

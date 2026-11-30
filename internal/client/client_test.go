@@ -1,0 +1,173 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"testing"
+
+	"github.com/jancernik/deeplo/internal/api"
+)
+
+func startServer(t *testing.T, handler http.Handler) *Client {
+	t.Helper()
+	socketPath := filepath.Join(t.TempDir(), "deeplo.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return New(socketPath)
+}
+
+// Names are free-form in the config, so every reserved query character must
+// reach the server as part of the value.
+var awkwardNames = []string{
+	"a&host=evil",
+	"with space",
+	"plus+sign",
+	"hash#frag",
+	"percent%2F",
+	"semi;colon",
+	"ünïcode",
+}
+
+func TestDeploy_EncodesQueryValues(t *testing.T) {
+	for _, name := range awkwardNames {
+		t.Run(name, func(t *testing.T) {
+			var got url.Values
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/v1/deploy", func(w http.ResponseWriter, r *http.Request) {
+				got = r.URL.Query()
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(api.DeployResponse{})
+			})
+			client := startServer(t, mux)
+
+			if _, err := client.Deploy(context.Background(), name, name+"-host"); err != nil {
+				t.Fatalf("Deploy: %v", err)
+			}
+			if got.Get("project") != name {
+				t.Errorf("project = %q, want %q", got.Get("project"), name)
+			}
+			if got.Get("host") != name+"-host" {
+				t.Errorf("host = %q, want %q", got.Get("host"), name+"-host")
+			}
+			if len(got) != 2 {
+				t.Errorf("unexpected extra query params: %v", got)
+			}
+		})
+	}
+}
+
+func TestDeploy_OmitsEmptyHost(t *testing.T) {
+	var got url.Values
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/deploy", func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		_ = json.NewEncoder(w).Encode(api.DeployResponse{})
+	})
+	client := startServer(t, mux)
+
+	if _, err := client.Deploy(context.Background(), "web", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["host"]; ok {
+		t.Errorf("host should be omitted when empty, got %v", got)
+	}
+}
+
+func TestRuns_EncodesQueryValues(t *testing.T) {
+	for _, name := range awkwardNames {
+		t.Run(name, func(t *testing.T) {
+			var got url.Values
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/runs", func(w http.ResponseWriter, r *http.Request) {
+				got = r.URL.Query()
+				_ = json.NewEncoder(w).Encode(api.RunsResponse{})
+			})
+			client := startServer(t, mux)
+
+			if _, err := client.Runs(context.Background(), name, name, 7); err != nil {
+				t.Fatalf("Runs: %v", err)
+			}
+			if got.Get("project") != name || got.Get("host") != name || got.Get("limit") != "7" {
+				t.Errorf("query = %v, want project=host=%q limit=7", got, name)
+			}
+		})
+	}
+}
+
+func TestRuns_NoFiltersSendsNoQuery(t *testing.T) {
+	var rawQuery string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs", func(w http.ResponseWriter, r *http.Request) {
+		rawQuery = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(api.RunsResponse{})
+	})
+	client := startServer(t, mux)
+
+	if _, err := client.Runs(context.Background(), "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if rawQuery != "" {
+		t.Errorf("raw query = %q, want empty", rawQuery)
+	}
+}
+
+// A run ID containing path syntax must stay a single path segment so it can't
+// be routed to another endpoint.
+func TestRunLog_EscapesID(t *testing.T) {
+	var gotID string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		gotID = r.PathValue("id")
+		_, _ = w.Write([]byte("log"))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request escaped the run log route: %s", r.URL.Path)
+		http.NotFound(w, r)
+	})
+	client := startServer(t, mux)
+
+	id := "../../deployments?x=1#"
+	if _, err := client.RunLog(context.Background(), id); err != nil {
+		t.Fatalf("RunLog: %v", err)
+	}
+	if gotID != id {
+		t.Errorf("id = %q, want %q", gotID, id)
+	}
+}
+
+func TestRunLog_UsesServerErrorMessage(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid run ID format"})
+	})
+	client := startServer(t, mux)
+
+	_, err := client.RunLog(context.Background(), "nope")
+	if err == nil || err.Error() != "invalid run ID format" {
+		t.Fatalf("err = %v, want server message", err)
+	}
+}
+
+func TestRunLog_NotFoundFallback(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	client := startServer(t, mux)
+
+	_, err := client.RunLog(context.Background(), "1-deadbeef")
+	if err == nil || err.Error() != "run log not found: 1-deadbeef" {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -86,3 +86,65 @@ func TestDeployDaemonUnreachable(t *testing.T) {
 		t.Fatal("expected error when daemon not reachable, got nil")
 	}
 }
+
+func TestDeployPrintsRunIDs(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/deploy", serveJSON(api.DeployResponse{
+		Targets: []string{"web/vm-1", "web/vm-2"},
+		Runs: []api.DeployRun{
+			{ID: "1700000000-aaaaaaaa", Project: "web", Host: "vm-1"},
+			{ID: "1700000000-bbbbbbbb", Project: "web", Host: "vm-2", Joined: true},
+		},
+	}))
+	withAdminSocket(t, startFakeDaemon(t, mux))
+
+	out, _, err := runCmd(t, DeployCmd(), []string{"deploy", "web"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("output:\n%s", out)
+	}
+	if fields := strings.Fields(lines[0]); len(fields) != 3 || fields[0] != "Queued" || fields[1] != "web/vm-1" || fields[2] != "1700000000-aaaaaaaa" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "Already queued") || !strings.Contains(lines[1], "web/vm-2") || !strings.Contains(lines[1], "1700000000-bbbbbbbb") {
+		t.Errorf("second line = %q", lines[1])
+	}
+	if lines[2] != "Run 'deeplo deploys logs <run-id>' to inspect output." {
+		t.Errorf("hint = %q", lines[2])
+	}
+}
+
+func TestDeploySingleRunHintUsesID(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/deploy", serveJSON(api.DeployResponse{
+		Targets: []string{"web/vm-1"},
+		Runs:    []api.DeployRun{{ID: "1700000000-aaaaaaaa", Project: "web", Host: "vm-1"}},
+	}))
+	withAdminSocket(t, startFakeDaemon(t, mux))
+
+	out, _, err := runCmd(t, DeployCmd(), []string{"deploy", "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Run 'deeplo deploys logs 1700000000-aaaaaaaa' to inspect output.") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// A daemon that predates run IDs only returns targets.
+func TestDeployWithoutRunIDsFallsBack(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/deploy", serveJSON(api.DeployResponse{Targets: []string{"web/vm-1"}}))
+	withAdminSocket(t, startFakeDaemon(t, mux))
+
+	out, _, err := runCmd(t, DeployCmd(), []string{"deploy", "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Queued: web/vm-1\n" {
+		t.Errorf("output = %q", out)
+	}
+}

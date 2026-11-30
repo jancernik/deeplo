@@ -467,23 +467,20 @@ func dispatchHandlerForTest(t *testing.T, store *state.FileStore, event planner.
 	go engine.DrainResults(jobRunner.Results())
 	t.Cleanup(jobRunner.Stop)
 
-	handler := engine.MakePushHandler(
+	dispatcher := engine.NewDispatcher(
 		func() *config.Config { return deployConfig },
 		bc, jobRunner, ssh.NewDialer(), store, reporter.Noop(), nil, slog.Default(),
 	)
-	handler(context.Background(), event)
+	dispatcher.Dispatch(context.Background(), event)
 }
 
 func seededTarget() (config.Project, config.Host, planner.DeployTarget, *config.Config) {
-	project := config.Project{Name: "app", Repo: "r1", ComposeFiles: []string{"docker-compose.yml"}, Targets: []string{"h1"}}
+	project := config.Project{Name: "app", Repo: "r1", RepoSubdir: "app", ComposeFiles: []string{"docker-compose.yml"}, Targets: []string{"h1"}}
 	host := config.Host{Name: "h1", Address: "127.0.0.1", DeployDir: "/tmp"}
-	target := planner.DeployTarget{
-		Project: project,
-		Host:    host,
-		Repo:    config.RepoConfig{Name: "r1", URL: "file:///nonexistent/repo.git", Branch: "main"},
-	}
+	repo := config.RepoConfig{Name: "r1", URL: "file:///nonexistent/repo.git", Branch: "main"}
+	target := planner.DeployTarget{Project: project, Host: host, Repo: repo}
 	// Target must still be in config; reconcile only forces existing targets.
-	deployConfig := &config.Config{Hosts: []config.Host{host}, Projects: []config.Project{project}}
+	deployConfig := &config.Config{Hosts: []config.Host{host}, Repos: []config.RepoConfig{repo}, Projects: []config.Project{project}}
 	return project, host, target, deployConfig
 }
 
@@ -548,13 +545,9 @@ func TestPushHandler_ForcedTargetWithoutRedeployIsDeduped(t *testing.T) {
 func TestPushHandler_ForcedTargetNotInConfigIsSkipped(t *testing.T) {
 	store := makeTestStore(t)
 
-	project := config.Project{Name: "app", Repo: "r1", ComposeFiles: []string{"docker-compose.yml"}, Targets: []string{"h1"}}
-	host := config.Host{Name: "h1", Address: "127.0.0.1", DeployDir: "/tmp"}
-	target := planner.DeployTarget{
-		Project: project,
-		Host:    host,
-		Repo:    config.RepoConfig{Name: "r1", URL: "file:///nonexistent/repo.git", Branch: "main"},
-	}
+	_, host, target, _ := seededTarget()
+	// A valid config that no longer declares the project.
+	withoutProject := &config.Config{Hosts: []config.Host{host}, Repos: []config.RepoConfig{target.Repo}}
 
 	dispatchHandlerForTest(t, store, planner.RepoEvent{
 		Source:        planner.TriggerReconcileAddition,
@@ -562,7 +555,7 @@ func TestPushHandler_ForcedTargetNotInConfigIsSkipped(t *testing.T) {
 		Branch:        "main",
 		CommitSha:     "abc",
 		ForcedTargets: []planner.DeployTarget{target},
-	}, &config.Config{})
+	}, withoutProject)
 
 	if got := waitForNewDeployment(t, store, "app", "h1", ""); got != nil {
 		t.Fatalf("expected no deploy for a target absent from config, got %v", got.ID)
@@ -585,7 +578,7 @@ func TestPushHandler_NonForcedSameShaIsDeduped(t *testing.T) {
 	deployConfig := &config.Config{
 		Hosts:    []config.Host{{Name: "h1", Address: "127.0.0.1", DeployDir: "/tmp"}},
 		Repos:    []config.RepoConfig{{Name: "r1", URL: "file:///nonexistent/repo.git", Branch: "main"}},
-		Projects: []config.Project{{Name: "app", Repo: "r1", ComposeFiles: []string{"docker-compose.yml"}, Targets: []string{"h1"}}},
+		Projects: []config.Project{{Name: "app", Repo: "r1", RepoSubdir: "app", ComposeFiles: []string{"docker-compose.yml"}, Targets: []string{"h1"}}},
 	}
 
 	dispatchHandlerForTest(t, store, planner.RepoEvent{

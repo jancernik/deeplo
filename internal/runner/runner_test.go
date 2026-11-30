@@ -507,14 +507,14 @@ func TestRunner_StopDrainsJobs(t *testing.T) {
 func TestKeyedMutex_ExclusiveAccess(t *testing.T) {
 	km := runner.NewKeyedMutex()
 
-	unlock1, err := km.Lock(context.Background(), "key")
+	unlock1, err := km.Lock(context.Background(), "key", nil)
 	if err != nil {
 		t.Fatalf("Lock 1: %v", err)
 	}
 
 	lock2Done := make(chan struct{})
 	go func() {
-		unlock2, err := km.Lock(context.Background(), "key")
+		unlock2, err := km.Lock(context.Background(), "key", nil)
 		if err != nil {
 			close(lock2Done)
 			return
@@ -532,12 +532,12 @@ func TestKeyedMutex_ExclusiveAccess(t *testing.T) {
 func TestKeyedMutex_DifferentKeysDontBlock(t *testing.T) {
 	km := runner.NewKeyedMutex()
 
-	unlock1, _ := km.Lock(context.Background(), "key-a")
+	unlock1, _ := km.Lock(context.Background(), "key-a", nil)
 	defer unlock1()
 
 	done := make(chan struct{})
 	go func() {
-		unlock2, err := km.Lock(context.Background(), "key-b")
+		unlock2, err := km.Lock(context.Background(), "key-b", nil)
 		if err == nil {
 			unlock2()
 		}
@@ -549,13 +549,13 @@ func TestKeyedMutex_DifferentKeysDontBlock(t *testing.T) {
 func TestKeyedMutex_ContextCancellation(t *testing.T) {
 	km := runner.NewKeyedMutex()
 
-	unlock1, _ := km.Lock(context.Background(), "key")
+	unlock1, _ := km.Lock(context.Background(), "key", nil)
 	defer unlock1()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := km.Lock(ctx, "key")
+		_, err := km.Lock(ctx, "key", nil)
 		errCh <- err
 	}()
 
@@ -573,7 +573,7 @@ func TestKeyedMutex_ContextCancellation(t *testing.T) {
 func TestKeyedMutex_MultipleWaiters(t *testing.T) {
 	km := runner.NewKeyedMutex()
 
-	unlock, _ := km.Lock(context.Background(), "k")
+	unlock, _ := km.Lock(context.Background(), "k", nil)
 
 	const waiters = 5
 	var order []int
@@ -586,7 +586,7 @@ func TestKeyedMutex_MultipleWaiters(t *testing.T) {
 	for i := range waiters {
 		go func() {
 			ready <- struct{}{}
-			u, _ := km.Lock(context.Background(), "k")
+			u, _ := km.Lock(context.Background(), "k", nil)
 			mu.Lock()
 			order = append(order, i)
 			mu.Unlock()

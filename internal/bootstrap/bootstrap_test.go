@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -993,5 +994,91 @@ func TestAppliedConfig_Overwrite(t *testing.T) {
 	}
 	if !reflect.DeepEqual(configV2, got) {
 		t.Errorf("expected v2 after overwrite; got %+v", got)
+	}
+}
+
+func gitSourceConfig(bare, dataPath string) *bootstrap.Config {
+	return &bootstrap.Config{
+		Source:           bootstrap.SourceGit,
+		ConfigRepoURL:    bare,
+		ConfigRepoBranch: "main",
+		ConfigRepoFile:   "config.yml",
+		DataPath:         dataPath,
+	}
+}
+
+// An empty projects list is the documented way to tear everything down. It is
+// only a warning, so a git-sourced config must still be accepted.
+func TestResolve_Git_EmptyProjectsIsAccepted(t *testing.T) {
+	requireGit(t)
+	emptyProjects := `
+hosts:
+  - name: h1
+    address: 10.0.0.1
+    deploy_dir: /srv/apps
+repos:
+  - name: r1
+    url: git@github.com:org/repo.git
+projects: []
+`
+	bare, sha := setupConfigRepo(t, emptyProjects)
+
+	rc, err := bootstrap.LoadConfig(context.Background(), gitSourceConfig(bare, t.TempDir()), slog.Default())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if rc.FromCache || rc.CommitSha != sha {
+		t.Fatalf("expected fresh config at %s, got FromCache=%v sha=%q", sha, rc.FromCache, rc.CommitSha)
+	}
+	if len(rc.Config.Projects) != 0 {
+		t.Errorf("projects = %v, want none", rc.Config.Projects)
+	}
+}
+
+// The same warning-only config must also be usable as the last-known-good cache.
+func TestResolve_Git_CachedEmptyProjectsIsAccepted(t *testing.T) {
+	dataPath := t.TempDir()
+	cacheDir := filepath.Join(dataPath, "config")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cached := "hosts: [{name: h1, address: 10.0.0.1, deploy_dir: /srv}]\nrepos: [{name: r1, url: git@github.com:o/r.git}]\nprojects: []\n"
+	if err := os.WriteFile(filepath.Join(cacheDir, "current.yml"), []byte(cached), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	bc := gitSourceConfig(filepath.Join(t.TempDir(), "missing.git"), dataPath)
+	rc, err := bootstrap.LoadConfig(context.Background(), bc, slog.Default())
+	if err != nil {
+		t.Fatalf("expected cached config to load, got: %v", err)
+	}
+	if !rc.FromCache {
+		t.Error("expected FromCache=true")
+	}
+}
+
+// A fetched config with an unsafe deploy path is rejected and the cache kept.
+func TestResolve_Git_UnsafeDeploySubdirKeepsCache(t *testing.T) {
+	requireGit(t)
+	unsafe := strings.Replace(minimalConfigYAML, "    repo_subdir: apps/p1\n", "    repo_subdir: apps/p1\n    deploy_subdir: ..\n", 1)
+	bare, _ := setupConfigRepo(t, unsafe)
+	dataPath := t.TempDir()
+	cacheDir := filepath.Join(dataPath, "config")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "current.yml"), []byte(minimalConfigYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, err := bootstrap.LoadConfig(context.Background(), gitSourceConfig(bare, dataPath), slog.Default())
+	if err != nil {
+		t.Fatalf("expected fallback to cache, got: %v", err)
+	}
+	if !rc.FromCache {
+		t.Fatal("unsafe fetched config must not replace the cache")
+	}
+	if got := rc.Config.Projects[0].DeploySubdir; got != "p1" {
+		t.Errorf("deploy_subdir = %q, want cached p1", got)
 	}
 }

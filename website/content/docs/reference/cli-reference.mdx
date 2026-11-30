@@ -39,6 +39,19 @@ Aliases: `deployments`
 
 Use `deploys history` to find run IDs for `deploys logs <run-id>`.
 
+A run is recorded when it is queued, so history also lists runs that have not started:
+
+| Status      | Meaning                                                           |
+| ----------- | ----------------------------------------------------------------- |
+| `pending`   | Queued, waiting for the host or project to be free                |
+| `running`   | Deploying                                                         |
+| `success`   | Deployed and verified                                             |
+| `failed`    | The deploy failed or the daemon stopped while it ran              |
+| `skipped`   | Not needed when its turn came, for example the target was removed |
+| `cancelled` | The daemon stopped before the run started                         |
+
+`deploys state` only shows runs that reached the host.
+
 ### `deeplo health`
 
 Show service health. On native installs, checks the systemd service first. Otherwise it checks the admin socket directly.
@@ -109,7 +122,9 @@ deeplo deploy <project> [flags]
 | -------- | ------- | --------------------------------------------------------- |
 | `--host` | -       | Deploy to this host only. Defaults to all configured hosts |
 
-The deploy runs asynchronously in the daemon. Use `deeplo deploys history` to monitor progress and `deeplo deploys logs <run-id>` to inspect output.
+The deploy runs asynchronously in the daemon. The command prints one run ID per host, which `deeplo deploys logs <run-id>` accepts right away. If a host already has the same deploy queued, the request reuses that run and the command prints `Already queued`. Use `deeplo deploys history` to monitor progress.
+
+Deploys are paused while the active config has errors reported by `deeplo config check`.
 
 ### `deeplo probe`
 

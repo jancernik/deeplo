@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"path"
 	"slices"
 
 	"github.com/jancernik/deeplo/internal/config"
@@ -39,7 +38,7 @@ func desiredRemoteDir(deployConfig *config.Config, project, host string) (string
 
 	for index := range deployConfig.Hosts {
 		if deployConfig.Hosts[index].Name == host {
-			return path.Join(deployConfig.Hosts[index].DeployDir, proj.DeploySubdir), true
+			return config.RemoteDir(deployConfig.Hosts[index], *proj), true
 		}
 	}
 	return "", false
