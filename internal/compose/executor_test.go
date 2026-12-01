@@ -3,6 +3,7 @@ package compose_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jancernik/deeplo/internal/compose"
+	"github.com/jancernik/deeplo/internal/ssh"
 )
 
 // mock ssh.Connection
@@ -290,9 +292,6 @@ func TestDeploy_RuntimeCheckFailure_ReturnsPartialResult(t *testing.T) {
 	}
 	if len(result.Services) != 1 || result.Services[0].State != "exited" {
 		t.Errorf("result.Services should carry the bad state, got: %+v", result.Services)
-	}
-	if result.ComposeOutput != "some output" {
-		t.Errorf("result.ComposeOutput should be preserved, got: %q", result.ComposeOutput)
 	}
 }
 
@@ -608,4 +607,57 @@ func TestBundleValidate(t *testing.T) {
 			t.Fatal("expected error for empty RemoteName, got nil")
 		}
 	})
+}
+
+// A mockConn that can stream, recording the commands it streamed.
+type streamConn struct {
+	*mockConn
+	streamed []string
+}
+
+func (conn *streamConn) Stream(_ context.Context, command string, stdout, stderr io.Writer) error {
+	conn.streamed = append(conn.streamed, command)
+	out, errOut, err := conn.Run(context.Background(), command)
+	_, _ = io.WriteString(stdout, out)
+	_, _ = io.WriteString(stderr, errOut)
+	return err
+}
+
+func TestDeploy_ComposeUpOutput(t *testing.T) {
+	psJSON := `{"Name":"app-web-1","Service":"web","State":"running","Status":"Up"}`
+	for _, tc := range []struct {
+		name   string
+		upErr  error
+		stream bool
+	}{
+		{name: "streamed", stream: true},
+		{name: "buffered fallback", stream: false},
+		{name: "failed up is still recorded", upErr: fmt.Errorf("exit status 1"), stream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockConn{responders: []responder{
+				{match: "up --detach", stdout: "Container started\n", stderr: "Pulling web\n", err: tc.upErr},
+				{match: "ps", stdout: psJSON},
+			}}
+			var conn ssh.Connection = mock
+			streaming := &streamConn{mockConn: mock}
+			if tc.stream {
+				conn = streaming
+			}
+			var output strings.Builder
+			executor := compose.NewExecutor(conn, "/srv/apps/myapp", "myapp", slog.Default())
+			bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+
+			_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Output: &output})
+			if (err != nil) != (tc.upErr != nil) || (err != nil && !strings.Contains(err.Error(), "stderr: Pulling web")) {
+				t.Fatalf("err = %v", err)
+			}
+			if !strings.Contains(output.String(), "Container started\n") || !strings.Contains(output.String(), "Pulling web\n") {
+				t.Errorf("output = %q", output.String())
+			}
+			if tc.stream && (len(streaming.streamed) != 1 || !strings.Contains(streaming.streamed[0], "up --detach")) {
+				t.Errorf("streamed commands = %q, want only compose up", streaming.streamed)
+			}
+		})
+	}
 }

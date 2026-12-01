@@ -23,6 +23,29 @@ type DeploymentsResponse struct {
 	Deployments []*state.Deployment `json:"deployments"`
 }
 
+type StatusResponse struct {
+	Paused  bool           `json:"paused"`
+	Issues  []StatusIssue  `json:"issues,omitempty"`
+	Targets []TargetStatus `json:"targets"`
+}
+
+type StatusIssue struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+type TargetStatus struct {
+	Project string `json:"project"`
+	Host    string `json:"host"`
+	Repo    string `json:"repo"`
+	Branch  string `json:"branch"`
+	// One of in-sync, out-of-date, queued, deploying, failed, not-deployed.
+	State  string              `json:"state"`
+	Head   string              `json:"head,omitempty"`
+	Latest *state.Deployment   `json:"latest,omitempty"`
+	Active []*state.Deployment `json:"active,omitempty"`
+}
+
 type RunsResponse struct {
 	Runs []*state.Deployment `json:"runs"`
 }
@@ -94,6 +117,31 @@ func (server *Server) handleDeployments(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, DeploymentsResponse{Deployments: deployments})
+}
+
+func (server *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := server.config.Operations.Status(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read status: "+err.Error())
+		return
+	}
+	response := StatusResponse{Paused: len(status.Issues) > 0, Targets: make([]TargetStatus, len(status.Targets))}
+	for _, issue := range status.Issues {
+		response.Issues = append(response.Issues, StatusIssue{Field: issue.Field, Message: issue.Message})
+	}
+	for i, target := range status.Targets {
+		response.Targets[i] = TargetStatus{
+			Project: target.Project,
+			Host:    target.Host,
+			Repo:    target.Repo,
+			Branch:  target.Branch,
+			State:   string(target.State),
+			Head:    target.Head,
+			Latest:  target.Latest,
+			Active:  target.Active,
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (server *Server) handleRuns(w http.ResponseWriter, r *http.Request) {

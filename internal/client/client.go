@@ -45,9 +45,9 @@ func (client *Client) Health(ctx context.Context) (*api.HealthResponse, error) {
 	return &resp, nil
 }
 
-func (client *Client) Deployments(ctx context.Context) (*api.DeploymentsResponse, error) {
-	var resp api.DeploymentsResponse
-	if err := client.get(ctx, "/api/v1/deployments", &resp); err != nil {
+func (client *Client) Status(ctx context.Context) (*api.StatusResponse, error) {
+	var resp api.StatusResponse
+	if err := client.get(ctx, "/api/v1/status", &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

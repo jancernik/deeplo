@@ -1,12 +1,15 @@
 package compose
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/jancernik/deeplo/internal/ssh"
 )
@@ -104,21 +107,14 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 
 	executor.logger.Info("running docker compose up", "dir", executor.remoteDir)
 	upCommand := executor.buildCommand(executor.remoteDir, options.ComposeFiles, "up", "--detach", "--remove-orphans", "--quiet-pull", "--force-recreate", "--build")
-	stdout, stderr, err := executor.connection.Run(ctx, upCommand)
-	composeOutput := strings.TrimSpace(stdout)
-	if trimmedStderr := strings.TrimSpace(stderr); trimmedStderr != "" {
-		if composeOutput != "" {
-			composeOutput += "\n"
-		}
-		composeOutput += trimmedStderr
-	}
+	stderr, err := executor.runWithOutput(ctx, upCommand, options.Output)
 	if err != nil {
 		return nil, fmt.Errorf("docker compose up: %w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}
 
 	executor.logger.Debug("verifying runtime state", "dir", executor.remoteDir)
 	services, psErr := executor.Ps(ctx, options.ComposeFiles)
-	result := &DeployResult{Services: services, ComposeOutput: composeOutput}
+	result := &DeployResult{Services: services}
 	if psErr != nil {
 		return result, fmt.Errorf("runtime check: %w", psErr)
 	}
@@ -129,6 +125,35 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 	}
 
 	return result, nil
+}
+
+// Copies the command's output to output as it arrives, or after it exits when
+// the connection cannot stream. Returns its stderr.
+func (executor *Executor) runWithOutput(ctx context.Context, command string, output io.Writer) (string, error) {
+	streamer, canStream := executor.connection.(ssh.Streamer)
+	if output == nil || !canStream {
+		stdout, stderr, err := executor.connection.Run(ctx, command)
+		if output != nil {
+			_, _ = io.WriteString(output, stdout+stderr)
+		}
+		return stderr, err
+	}
+	var stderr bytes.Buffer
+	shared := &lockedWriter{writer: output}
+	err := streamer.Stream(ctx, command, shared, io.MultiWriter(&stderr, shared))
+	return stderr.String(), err
+}
+
+// Serializes the stdout and stderr copies into one writer.
+type lockedWriter struct {
+	mutex  sync.Mutex
+	writer io.Writer
+}
+
+func (locked *lockedWriter) Write(p []byte) (int, error) {
+	locked.mutex.Lock()
+	defer locked.mutex.Unlock()
+	return locked.writer.Write(p)
 }
 
 // Runs `docker compose ps --format json` and returns the parsed service list.

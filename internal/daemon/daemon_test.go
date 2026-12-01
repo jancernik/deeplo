@@ -359,3 +359,29 @@ func TestResolveMirrorHead_SeparateRepos_NoDeployMirror_ReturnsNotFound(t *testi
 		t.Error("expected ok=false: config mirror for a different URL must not match the queried repo")
 	}
 }
+
+type fakeMirror struct {
+	engine.MirrorRepo
+	diffs map[string][]string
+}
+
+func (mirror fakeMirror) DiffFiles(_ context.Context, from, to string) ([]string, error) {
+	return mirror.diffs[from+".."+to], nil
+}
+
+func TestMirrorDiff(t *testing.T) {
+	diff := mirrorDiff(func(repoURL, branch string) (engine.MirrorRepo, string, bool) {
+		if repoURL != "git@host:org/app.git" || branch != "main" {
+			return nil, "", false
+		}
+		return fakeMirror{diffs: map[string][]string{"a..b": {"web/compose.yml"}}}, "b", true
+	})
+
+	files, err := diff(context.Background(), "git@host:org/app.git", "main", "a", "b")
+	if err != nil || len(files) != 1 || files[0] != "web/compose.yml" {
+		t.Errorf("files=%v err=%v", files, err)
+	}
+	if _, err := diff(context.Background(), "git@host:org/other.git", "main", "a", "b"); err == nil {
+		t.Error("expected an error without a local mirror")
+	}
+}

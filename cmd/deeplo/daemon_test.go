@@ -324,6 +324,12 @@ func TestDaemon_EndToEnd(t *testing.T) {
 	if got := eventStream.runStatuses(t, runID, "failed"); strings.Join(got, ",") != "pending,running,failed" {
 		t.Errorf("run events = %v", got)
 	}
+	if _, _, code := daemon.cli(t, "deploys", "logs", "-f", "--exit-status", runID); code != 1 {
+		t.Errorf("--exit-status on a failed run: exit %d, want 1", code)
+	}
+	if status, _, _ := daemon.cli(t, "deploys", "state"); !strings.Contains(strings.Join(strings.Fields(status), " "), "web vm-1 failed ") {
+		t.Errorf("deploys state:\n%s", status)
+	}
 
 	history, _, code := daemon.cli(t, "deploys", "history")
 	if code != 0 || !strings.Contains(history, runID) || !strings.Contains(history, "cancelled") {
@@ -351,6 +357,9 @@ func TestDaemon_InvalidConfigPausesDeploys(t *testing.T) {
 	_, stderr, code := daemon.cli(t, "deploy", "web")
 	if code == 0 || !strings.Contains(stderr, "deploys are paused") {
 		t.Fatalf("deploy with invalid config: exit %d, stderr %q", code, stderr)
+	}
+	if _, stderr, _ := daemon.cli(t, "deploys", "state"); !strings.Contains(stderr, "Deploys are paused until the config is fixed:\n  projects[0].deploy_subdir:") {
+		t.Errorf("deploys state stderr = %q", stderr)
 	}
 	if history, _, _ := daemon.cli(t, "deploys", "history"); !strings.Contains(history, "No runs recorded yet") {
 		t.Errorf("nothing should have run:\n%s", history)

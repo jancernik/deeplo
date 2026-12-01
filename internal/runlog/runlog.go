@@ -60,6 +60,17 @@ func (runLog *RunLog) Logf(format string, args ...any) {
 	fmt.Fprintf(runLog.file, "[%s] %s\n", ts, msg) //nolint:errcheck
 }
 
+// Appends p. Errors are ignored so a failing log never fails the command it records.
+func (runLog *RunLog) Write(p []byte) (int, error) {
+	if runLog == nil {
+		return len(p), nil
+	}
+	runLog.mutex.Lock()
+	defer runLog.mutex.Unlock()
+	_, _ = runLog.file.Write(p)
+	return len(p), nil
+}
+
 func (runLog *RunLog) Close() error {
 	if runLog == nil {
 		return nil

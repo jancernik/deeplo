@@ -128,6 +128,34 @@ func DeployTarget(
 	return deployErr
 }
 
+// Writes command output into the run log under a header added once output arrives.
+type logSection struct {
+	runLog      *runlog.RunLog
+	header      string
+	started     bool
+	endsInBreak bool
+}
+
+func (section *logSection) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !section.started {
+		section.started = true
+		section.runLog.Println("")
+		section.runLog.Println(section.header)
+	}
+	section.endsInBreak = p[len(p)-1] == '\n'
+	return section.runLog.Write(p)
+}
+
+// Ends an unterminated last line.
+func (section *logSection) end() {
+	if section.started && !section.endsInBreak {
+		section.runLog.Println("")
+	}
+}
+
 func runsDir(env *bootstrap.Config) string {
 	return filepath.Join(env.DataPath, "runs")
 }
@@ -235,15 +263,13 @@ func runDeploy(
 
 	runLog.Logf("Running docker compose up in %s", remoteDir)
 	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
+	composeOutput := &logSection{runLog: runLog, header: "--- docker compose up ---"}
 	result, err := executor.Deploy(ctx, bundle, compose.DeployOptions{
 		ComposeFiles: project.ComposeFiles,
 		PersistFiles: project.PersistFiles,
+		Output:       composeOutput,
 	})
-	if result != nil && result.ComposeOutput != "" {
-		runLog.Println("")
-		runLog.Println("--- docker compose up ---")
-		runLog.Println(result.ComposeOutput)
-	}
+	composeOutput.end()
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "runtime check:") {
 			runLog.Println("")

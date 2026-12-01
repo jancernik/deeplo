@@ -76,3 +76,37 @@ func TestLogsFollow(t *testing.T) {
 		t.Errorf("cut stream: err=%v", err)
 	}
 }
+
+func TestLogsFollowExitStatus(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Trailer", api.RunStatusTrailer)
+		_, _ = w.Write([]byte("log\n"))
+		w.Header().Set(api.RunStatusTrailer, map[string]string{
+			"1700000000-aaaaaaaa": "success",
+			"1700000000-bbbbbbbb": "failed",
+			"1700000000-cccccccc": "cancelled",
+			"1700000000-dddddddd": "skipped",
+		}[r.PathValue("id")])
+	})
+	sock := startFakeDaemon(t, mux)
+
+	for id, wantFailure := range map[string]bool{
+		"1700000000-aaaaaaaa": false,
+		"1700000000-bbbbbbbb": true,
+		"1700000000-cccccccc": true,
+		"1700000000-dddddddd": false,
+	} {
+		_, err := runLogs(t, sock, "-f", "--exit-status", id)
+		if wantFailure != (err != nil) || (err != nil && !IsSilentExit(err)) {
+			t.Errorf("%s: err = %v, want failure %v", id, err, wantFailure)
+		}
+		// Without the flag a failed run is not a command failure.
+		if _, err := runLogs(t, sock, "-f", id); err != nil {
+			t.Errorf("%s without --exit-status: %v", id, err)
+		}
+	}
+	if _, err := runLogs(t, sock, "--exit-status", "1700000000-aaaaaaaa"); err == nil || !strings.Contains(err.Error(), "requires --follow") {
+		t.Errorf("--exit-status without --follow: %v", err)
+	}
+}

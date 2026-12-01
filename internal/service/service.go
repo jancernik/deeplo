@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/config"
@@ -30,6 +31,8 @@ type Config struct {
 
 	// Returns the local mirror's head for a repo branch.
 	MirrorHead func(repoURL, branch string) (string, bool)
+	// Lists the files that differ between two commits in the local mirror.
+	DiffFiles func(ctx context.Context, repoURL, branch, from, to string) ([]string, error)
 	// Queues the deploy runs for an event.
 	Dispatch func(ctx context.Context, event planner.RepoEvent) []engine.QueuedRun
 	// Reloads the deploy config from its source.
@@ -42,13 +45,16 @@ type Config struct {
 
 type Service struct {
 	options Config
+
+	diffMutex sync.Mutex
+	diffs     map[diffKey][]string
 }
 
 func New(options Config) *Service {
 	if options.Events == nil {
 		options.Events = events.NewBus()
 	}
-	return &Service{options: options}
+	return &Service{options: options, diffs: make(map[diffKey][]string)}
 }
 
 // Returns the latest recorded deployment per project-host pair.

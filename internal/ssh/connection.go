@@ -22,18 +22,25 @@ func newConnection(client *cryptossh.Client) *sshConnection {
 }
 
 func (connection *sshConnection) Run(ctx context.Context, cmd string) (stdout, stderr string, err error) {
+	var stdoutBuffer, stderrBuffer bytes.Buffer
+	err = connection.Stream(ctx, cmd, &stdoutBuffer, &stderrBuffer)
+	return stdoutBuffer.String(), stderrBuffer.String(), err
+}
+
+// Runs cmd, copying its output to stdout and stderr as it arrives. The writers
+// are used from separate goroutines.
+func (connection *sshConnection) Stream(ctx context.Context, cmd string, stdout, stderr io.Writer) error {
 	session, err := connection.client.NewSession()
 	if err != nil {
-		return "", "", fmt.Errorf("new SSH session: %w", err)
+		return fmt.Errorf("new SSH session: %w", err)
 	}
 	defer session.Close() //nolint:errcheck
 
-	var stdoutBuffer, stderrBuffer bytes.Buffer
-	session.Stdout = &stdoutBuffer
-	session.Stderr = &stderrBuffer
+	session.Stdout = stdout
+	session.Stderr = stderr
 
 	if err := session.Start(cmd); err != nil {
-		return "", "", fmt.Errorf("start %q: %w", cmd, err)
+		return fmt.Errorf("start %q: %w", cmd, err)
 	}
 
 	done := make(chan error, 1)
@@ -41,12 +48,12 @@ func (connection *sshConnection) Run(ctx context.Context, cmd string) (stdout, s
 
 	select {
 	case runErr := <-done:
-		return stdoutBuffer.String(), stderrBuffer.String(), runErr
+		return runErr
 	case <-ctx.Done():
 		_ = session.Signal(cryptossh.SIGTERM)
 		_ = session.Close()
 		<-done //nolint:errcheck
-		return stdoutBuffer.String(), stderrBuffer.String(), ctx.Err()
+		return ctx.Err()
 	}
 }
 

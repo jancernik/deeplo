@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,6 +144,58 @@ func TestRun_ContextCancel(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Errorf("cancellation took too long: %v", elapsed)
+	}
+}
+
+type signalWriter struct {
+	mutex   sync.Mutex
+	written strings.Builder
+	first   chan struct{}
+}
+
+func (writer *signalWriter) Write(p []byte) (int, error) {
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	if writer.written.Len() == 0 {
+		close(writer.first)
+	}
+	return writer.written.Write(p)
+}
+
+// Output must reach the writers while the command is still running.
+func TestStream_DeliversOutputBeforeExit(t *testing.T) {
+	conn := dialTestServer(t)
+	streamer, ok := conn.(ssh.Streamer)
+	if !ok {
+		t.Fatal("SSH connections must implement ssh.Streamer")
+	}
+	stdout := &signalWriter{first: make(chan struct{})}
+	stderr := &signalWriter{first: make(chan struct{})}
+	release := filepath.Join(t.TempDir(), "release")
+
+	result := make(chan error, 1)
+	go func() {
+		result <- streamer.Stream(context.Background(),
+			"echo started; echo warning >&2; while [ ! -e "+release+" ]; do sleep 0.05; done; echo finished", stdout, stderr)
+	}()
+
+	for _, writer := range []*signalWriter{stdout, stderr} {
+		select {
+		case <-writer.first:
+		case err := <-result:
+			t.Fatalf("command ended before any output was streamed: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no output while the command was running")
+		}
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if stdout.written.String() != "started\nfinished\n" || stderr.written.String() != "warning\n" {
+		t.Errorf("stdout=%q stderr=%q", stdout.written.String(), stderr.written.String())
 	}
 }
 

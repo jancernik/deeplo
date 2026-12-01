@@ -18,10 +18,12 @@ type FileStore struct {
 	dataPath    string
 	mu          sync.Mutex
 	runObserver func(*Deployment)
+	// Pending and running runs by ID, as saved by this process.
+	active map[string]*Deployment
 }
 
 func NewFileStore(dataPath string) *FileStore {
-	return &FileStore{dataPath: dataPath}
+	return &FileStore{dataPath: dataPath, active: make(map[string]*Deployment)}
 }
 
 func (store *FileStore) Init() error {
@@ -61,6 +63,11 @@ func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 	if err := writeJSON(store.runFilePath(deployment.ID), deployment); err != nil {
 		return fmt.Errorf("write run file %q: %w", deployment.ID, err)
 	}
+	if deployment.Status.Terminal() {
+		delete(store.active, deployment.ID)
+	} else {
+		store.active[deployment.ID] = deployment.Clone()
+	}
 	if store.runObserver != nil {
 		// Runs after the index update and before the unlock.
 		defer store.runObserver(deployment.Clone())
@@ -92,10 +99,9 @@ func (store *FileStore) updateProjectsIndex(deployment *Deployment) error {
 	return writeJSON(projectsFilePath, latestDeployments)
 }
 
+// Returns recorded runs, newest first. Run files are replaced atomically, so
+// the scan reads them without holding the store lock.
 func (store *FileStore) ListDeployments(project, host string, limit int) ([]*Deployment, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-
 	runsDirectoryPath := filepath.Join(store.dataPath, "history", "runs")
 	dirEntries, err := os.ReadDir(runsDirectoryPath)
 	if err != nil {
@@ -113,7 +119,10 @@ func (store *FileStore) ListDeployments(project, host string, limit int) ([]*Dep
 		}
 		var deployment Deployment
 		if err := readJSON(filepath.Join(runsDirectoryPath, dirEntry.Name()), &deployment); err != nil {
-			parseErrors = append(parseErrors, fmt.Errorf("parse %q: %w", dirEntry.Name(), err))
+			// Retention cleanup may remove a run during the scan.
+			if !os.IsNotExist(err) {
+				parseErrors = append(parseErrors, fmt.Errorf("parse %q: %w", dirEntry.Name(), err))
+			}
 			continue
 		}
 		if err := validateDeploymentRecord(&deployment); err != nil {
@@ -179,6 +188,23 @@ func (store *FileStore) readLatestDeploymentByKey(hostProjectKey string) (*Deplo
 		return nil, fmt.Errorf("read latest deployment for key %q: %w", hostProjectKey, err)
 	}
 	return deployment, nil
+}
+
+// Returns the pending and running runs saved by this process, oldest first.
+func (store *FileStore) ActiveRuns() []*Deployment {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	runs := make([]*Deployment, 0, len(store.active))
+	for _, run := range store.active {
+		runs = append(runs, run.Clone())
+	}
+	sort.Slice(runs, func(i, j int) bool {
+		if !runs[i].RecordedAt().Equal(runs[j].RecordedAt()) {
+			return runs[i].RecordedAt().Before(runs[j].RecordedAt())
+		}
+		return runs[i].ID < runs[j].ID
+	})
+	return runs
 }
 
 func (store *FileStore) ListLatestDeployments() ([]*Deployment, error) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jancernik/deeplo/internal/compose"
+	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/service"
@@ -24,12 +25,13 @@ import (
 // replaced per test; unset ones fall through to the Service.
 type fakeOps struct {
 	*service.Service
-	store      *state.FileStore
-	containers func(context.Context) []service.HostContainers
-	probe      func(context.Context) []service.HostProbe
-	reload     func(context.Context) error
-	deploy     func(context.Context, string, string) ([]engine.QueuedRun, error)
-	subscribe  func(int) *events.Subscription
+	store        *state.FileStore
+	deployConfig *config.Config
+	containers   func(context.Context) []service.HostContainers
+	probe        func(context.Context) []service.HostProbe
+	reload       func(context.Context) error
+	deploy       func(context.Context, string, string) ([]engine.QueuedRun, error)
+	subscribe    func(int) *events.Subscription
 }
 
 func (ops *fakeOps) Subscribe(buffer int) *events.Subscription {
@@ -85,7 +87,15 @@ func newTestServer(t *testing.T, mutate func(*fakeOps)) (*Server, string) {
 
 	bus := events.NewBus()
 	store.SetRunObserver(bus.PublishRun)
-	ops := &fakeOps{Service: service.New(service.Config{Store: store, RunsDir: runsDir, Events: bus, Logger: logger}), store: store}
+	ops := &fakeOps{store: store, deployConfig: &config.Config{}}
+	ops.Service = service.New(service.Config{
+		GetConfig:  func() *config.Config { return ops.deployConfig },
+		Store:      store,
+		RunsDir:    runsDir,
+		Events:     bus,
+		MirrorHead: func(_, _ string) (string, bool) { return "", false },
+		Logger:     logger,
+	})
 	if mutate != nil {
 		mutate(ops)
 	}
@@ -167,6 +177,34 @@ func TestHandleDeployments(t *testing.T) {
 	body := decode[DeploymentsResponse](t, recorder)
 	if len(body.Deployments) != 2 {
 		t.Fatalf("got %d deployments, want 2", len(body.Deployments))
+	}
+}
+
+func TestHandleStatus(t *testing.T) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.deployConfig = &config.Config{
+			Hosts:    []config.Host{{Name: "prod", Address: "10.0.0.1", DeployDir: "/srv"}},
+			Repos:    []config.RepoConfig{{Name: "infra", URL: "git@github.com:org/infra.git", Branch: "main"}},
+			Projects: []config.Project{{Name: "web", Repo: "infra", RepoSubdir: "web", DeploySubdir: "..", Targets: []string{"prod"}}},
+		}
+	})
+	seedDeployment(t, storeOf(server), "1-aaaaaaaa", "web", "prod", time.Now())
+
+	recorder := do(t, server, http.MethodGet, "/api/v1/status")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body)
+	}
+	body := decode[StatusResponse](t, recorder)
+	if !body.Paused || len(body.Issues) == 0 || body.Issues[0].Field != "projects[0].deploy_subdir" {
+		t.Errorf("paused=%v issues=%+v", body.Paused, body.Issues)
+	}
+	if len(body.Targets) != 1 {
+		t.Fatalf("targets = %+v", body.Targets)
+	}
+	target := body.Targets[0]
+	if target.Project != "web" || target.Host != "prod" || target.Repo != "infra" || target.State != "in-sync" ||
+		target.Latest == nil || target.Latest.ID != "1-aaaaaaaa" || target.Active != nil {
+		t.Errorf("target = %+v", target)
 	}
 }
 
