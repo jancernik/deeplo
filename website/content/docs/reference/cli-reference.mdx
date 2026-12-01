@@ -37,7 +37,13 @@ Aliases: `deployments`
 | `--project` | -       | Filter by project name         |
 | `--host`    | -       | Filter by host name            |
 
-Use `deploys history` to find run IDs for `deploys logs <run-id>`.
+`deploys logs` flags:
+
+| Flag             | Default | Description                          |
+| ---------------- | ------- | ------------------------------------ |
+| `--follow`, `-f` | `false` | Keep printing until the run finishes |
+
+Use `deploys history` to find run IDs for `deploys logs <run-id>`. With `--follow`, the command exits once the run finishes, and fails if the daemon stops first.
 
 A run is recorded when it is queued, so history also lists runs that have not started:
 
@@ -122,7 +128,7 @@ deeplo deploy <project> [flags]
 | -------- | ------- | --------------------------------------------------------- |
 | `--host` | -       | Deploy to this host only. Defaults to all configured hosts |
 
-The deploy runs asynchronously in the daemon. The command prints one run ID per host, which `deeplo deploys logs <run-id>` accepts right away. If a host already has the same deploy queued, the request reuses that run and the command prints `Already queued`. Use `deeplo deploys history` to monitor progress.
+The deploy runs asynchronously in the daemon. The command prints one run ID per host, which `deeplo deploys logs -f <run-id>` follows right away. If a host already has the same deploy queued, the request reuses that run and the command prints `Already queued`. Use `deeplo deploys history` to monitor progress.
 
 Deploys are paused while the active config has errors reported by `deeplo config check`.
 

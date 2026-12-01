@@ -15,6 +15,7 @@ import (
 
 	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
@@ -28,6 +29,14 @@ type fakeOps struct {
 	probe      func(context.Context) []service.HostProbe
 	reload     func(context.Context) error
 	deploy     func(context.Context, string, string) ([]engine.QueuedRun, error)
+	subscribe  func(int) *events.Subscription
+}
+
+func (ops *fakeOps) Subscribe(buffer int) *events.Subscription {
+	if ops.subscribe != nil {
+		return ops.subscribe(buffer)
+	}
+	return ops.Service.Subscribe(buffer)
 }
 
 func (ops *fakeOps) Containers(ctx context.Context) []service.HostContainers {
@@ -74,7 +83,9 @@ func newTestServer(t *testing.T, mutate func(*fakeOps)) (*Server, string) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	ops := &fakeOps{Service: service.New(service.Config{Store: store, RunsDir: runsDir, Logger: logger}), store: store}
+	bus := events.NewBus()
+	store.SetRunObserver(bus.PublishRun)
+	ops := &fakeOps{Service: service.New(service.Config{Store: store, RunsDir: runsDir, Events: bus, Logger: logger}), store: store}
 	if mutate != nil {
 		mutate(ops)
 	}

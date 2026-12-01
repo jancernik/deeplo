@@ -1,13 +1,16 @@
 package main_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,6 +196,56 @@ func (daemon *daemonEnv) start(t *testing.T) *bytes.Buffer {
 	return &logs
 }
 
+type eventStream struct {
+	reader *bufio.Reader
+}
+
+// Opens the daemon's event stream over the admin socket.
+func (daemon *daemonEnv) subscribe(t *testing.T) *eventStream {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", daemon.socket)
+		},
+	}}
+	resp, err := client.Get("http://deeplo/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("events: %s", resp.Status)
+	}
+	return &eventStream{reader: bufio.NewReader(resp.Body)}
+}
+
+// Returns the statuses of run id seen on the stream, up to and including last.
+func (stream *eventStream) runStatuses(t *testing.T, id, last string) []string {
+	t.Helper()
+	var statuses []string
+	for {
+		line, err := stream.reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("event stream ended: %v, saw %v", err, statuses)
+		}
+		data, ok := strings.CutPrefix(strings.TrimSpace(line), "data: ")
+		if !ok {
+			continue
+		}
+		var event struct{ Run runRecord }
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatalf("event %q: %v", data, err)
+		}
+		if event.Run.ID != id {
+			continue
+		}
+		statuses = append(statuses, event.Run.Status)
+		if event.Run.Status == last {
+			return statuses
+		}
+	}
+}
+
 type runRecord struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -238,6 +291,8 @@ func TestDaemon_EndToEnd(t *testing.T) {
 		t.Errorf("leftover pending run = %+v, want cancelled at startup", got)
 	}
 
+	eventStream := daemon.subscribe(t)
+
 	stdout, stderr, code := daemon.cli(t, "deploy", "web")
 	if code != 0 {
 		t.Fatalf("deploy: exit %d\n%s%s\ndaemon log:\n%s", code, stdout, stderr, logs.String())
@@ -248,22 +303,26 @@ func TestDaemon_EndToEnd(t *testing.T) {
 	}
 	runID := fields[2]
 
-	deadline := time.Now().Add(15 * time.Second)
-	var runLog string
-	for {
-		runLog, _, _ = daemon.cli(t, "deploys", "logs", runID)
-		if strings.Contains(runLog, "Deploy FAILED") || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
+	// Following returns once the run finishes, with its whole log.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	follow := exec.CommandContext(ctx, deeploPath, "deploys", "logs", "-f", runID)
+	follow.Env = daemon.env
+	output, err := follow.CombinedOutput()
+	runLog := string(output)
+	if err != nil {
+		t.Fatalf("deploys logs -f: %v\n%s\ndaemon log:\n%s", err, runLog, logs.String())
 	}
-	for _, want := range []string{"Run:      " + runID, "Queued:   ", "Started:  ", "Extracting bundle from app", "SSH connection failed for vm-1"} {
+	for _, want := range []string{"Run:      " + runID, "Queued:   ", "Started:  ", "Extracting bundle from app", "SSH connection failed for vm-1", "Deploy FAILED"} {
 		if !strings.Contains(runLog, want) {
 			t.Errorf("run log missing %q:\n%s", want, runLog)
 		}
 	}
 	if got := daemon.readRun(t, runID); got.Status != "failed" {
 		t.Errorf("run record = %+v, want failed", got)
+	}
+	if got := eventStream.runStatuses(t, runID, "failed"); strings.Join(got, ",") != "pending,running,failed" {
+		t.Errorf("run events = %v", got)
 	}
 
 	history, _, code := daemon.cli(t, "deploys", "history")

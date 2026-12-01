@@ -21,6 +21,7 @@ import (
 	"github.com/jancernik/deeplo/internal/build"
 	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/logger"
 	"github.com/jancernik/deeplo/internal/mirror"
 	"github.com/jancernik/deeplo/internal/planner"
@@ -40,6 +41,7 @@ type App struct {
 	logger        *slog.Logger
 	config        atomic.Pointer[config.Config]
 	store         *state.FileStore
+	events        *events.Bus
 	runner        *runner.Runner
 	watcher       *managedWatcher
 	reloader      *configReloader
@@ -105,6 +107,8 @@ func (app *App) Run(ctx context.Context) error {
 	if err := app.store.Init(); err != nil {
 		return fmt.Errorf("init store: %w", err)
 	}
+	app.events = events.NewBus()
+	app.store.SetRunObserver(app.events.PublishRun)
 	if failed, cancelled, err := app.store.RecoverInterruptedRuns(); err != nil {
 		app.logger.Warn("could not settle interrupted runs", "err", err)
 	} else if failed+cancelled > 0 {
@@ -243,6 +247,7 @@ func (app *App) Run(ctx context.Context) error {
 		Store:      app.store,
 		RunsDir:    logsDir,
 		Dialer:     dialer,
+		Events:     app.events,
 		MirrorHead: getMirrorHead,
 		Dispatch:   dispatcher.Dispatch,
 		Reload:     app.reloader.Reload,
@@ -397,6 +402,9 @@ func (app *App) shutdown(httpServer *http.Server) {
 		app.opsCancel()
 	}
 
+	if app.events != nil {
+		app.events.Close()
+	}
 	if app.lockFile != nil {
 		_ = app.lockFile.Close()
 	}

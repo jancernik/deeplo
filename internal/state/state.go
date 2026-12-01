@@ -20,6 +20,11 @@ func (status DeploymentStatus) Executed() bool {
 	return status == StatusRunning || status == StatusSuccess || status == StatusFailed
 }
 
+// Reports whether the run has finished and its record and log will not change.
+func (status DeploymentStatus) Terminal() bool {
+	return status == StatusSuccess || status == StatusFailed || status == StatusSkipped || status == StatusCancelled
+}
+
 type RunKind string
 
 const (
@@ -52,6 +57,15 @@ func (deployment *Deployment) RecordedAt() time.Time {
 		return deployment.QueuedAt
 	}
 	return deployment.StartedAt
+}
+
+func (deployment *Deployment) Clone() *Deployment {
+	clone := *deployment
+	if deployment.CompletedAt != nil {
+		completedAt := *deployment.CompletedAt
+		clone.CompletedAt = &completedAt
+	}
+	return &clone
 }
 
 type RepoState struct {

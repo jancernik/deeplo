@@ -112,7 +112,7 @@ func TestDeployPrintsRunIDs(t *testing.T) {
 	if !strings.HasPrefix(lines[1], "Already queued") || !strings.Contains(lines[1], "web/vm-2") || !strings.Contains(lines[1], "1700000000-bbbbbbbb") {
 		t.Errorf("second line = %q", lines[1])
 	}
-	if lines[2] != "Run 'deeplo deploys logs <run-id>' to inspect output." {
+	if lines[2] != "Run 'deeplo deploys logs -f <run-id>' to follow its output." {
 		t.Errorf("hint = %q", lines[2])
 	}
 }
@@ -129,7 +129,7 @@ func TestDeploySingleRunHintUsesID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Run 'deeplo deploys logs 1700000000-aaaaaaaa' to inspect output.") {
+	if !strings.Contains(out, "Run 'deeplo deploys logs -f 1700000000-aaaaaaaa' to follow its output.") {
 		t.Errorf("output:\n%s", out)
 	}
 }

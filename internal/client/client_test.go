@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jancernik/deeplo/internal/api"
@@ -169,5 +170,44 @@ func TestRunLog_NotFoundFallback(t *testing.T) {
 	_, err := client.RunLog(context.Background(), "1-deadbeef")
 	if err == nil || err.Error() != "run log not found: 1-deadbeef" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFollowRunLog(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("follow") != "true" {
+			t.Errorf("follow not requested: %s", r.URL)
+		}
+		switch r.PathValue("id") {
+		case "done":
+			w.Header().Set("Trailer", api.RunStatusTrailer)
+			_, _ = w.Write([]byte("line\n"))
+			w.Header().Set(api.RunStatusTrailer, "failed")
+		case "cut":
+			_, _ = w.Write([]byte("partial\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "log not found: missing"})
+		}
+	})
+	client := startServer(t, mux)
+
+	var out strings.Builder
+	status, err := client.FollowRunLog(context.Background(), "done", &out)
+	if err != nil || status != "failed" || out.String() != "line\n" {
+		t.Errorf("finished run: status=%q err=%v out=%q", status, err, out.String())
+	}
+
+	out.Reset()
+	if _, err := client.FollowRunLog(context.Background(), "cut", &out); err == nil || !strings.Contains(err.Error(), "ended before run cut finished") {
+		t.Errorf("cut stream: err=%v", err)
+	}
+	if out.String() != "partial\n" {
+		t.Errorf("cut stream should still print what arrived, got %q", out.String())
+	}
+
+	if _, err := client.FollowRunLog(context.Background(), "missing", &out); err == nil || err.Error() != "log not found: missing" {
+		t.Errorf("missing run: err=%v", err)
 	}
 }
