@@ -37,3 +37,11 @@ Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`
 
 - Branch off `main` and keep each PR to a single change.
 - Make sure `make check lint` passes. CI runs the same on every PR.
+
+## Releases
+
+Push a `vX.Y.Z` tag on `main`. The release workflow publishes the binaries and the
+Docker image, then moves the `website` branch to the tag, which Netlify deploys.
+
+To ship a docs fix before the next release, merge it to `main` first, then
+cherry-pick it onto `website`. The next release overwrites `website`.

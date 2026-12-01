@@ -74,3 +74,24 @@ jobs:
           build-args: VERSION=${{ steps.metadata.outputs.version }}
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+
+  website:
+    name: Website
+    needs: [binaries, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Publish Website
+        run: |
+          latest=$(git tag --list 'v*' --sort=-v:refname | head -n1)
+          if [ "$GITHUB_REF_NAME" != "$latest" ]; then
+            echo "$GITHUB_REF_NAME is not the latest release ($latest), skipping"
+            exit 0
+          fi
+          git push --force origin HEAD:refs/heads/website
