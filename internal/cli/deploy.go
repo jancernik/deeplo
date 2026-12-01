@@ -20,7 +20,7 @@ func DeployCmd() *cobra.Command {
 The deploy runs asynchronously in the daemon and prints one run ID per host.
 A host that already has the same deploy queued reuses that run.
 Use 'deeplo deploys history' to monitor progress.
-Use 'deeplo deploys logs <run-id>' to inspect output.`,
+Use 'deeplo deploys logs -f <run-id>' to follow its output.`,
 		Args: exactArg("project", "see your config for project names"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resp, err := daemonClient().Deploy(cmd.Context(), args[0], host)
@@ -55,5 +55,5 @@ func printQueuedRuns(cmd *cobra.Command, resp *api.DeployResponse) {
 	if len(resp.Runs) == 1 {
 		runID = resp.Runs[0].ID
 	}
-	fmt.Fprintf(out, "Run 'deeplo deploys logs %s' to inspect output.\n", runID) //nolint:errcheck
+	fmt.Fprintf(out, "Run 'deeplo deploys logs -f %s' to follow its output.\n", runID) //nolint:errcheck
 }

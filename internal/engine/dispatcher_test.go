@@ -278,6 +278,34 @@ func TestDispatch_TargetRemovedWhileQueuedIsSkipped(t *testing.T) {
 	}
 }
 
+// Log followers stop at the final record, so the settle line must already be
+// in the log when that record is saved.
+func TestDispatch_SettleLogsBeforeFinalRecord(t *testing.T) {
+	fixture := newDispatchFixture(t)
+	logAtFinal := make(chan string, 1)
+	fixture.store.SetRunObserver(func(run *state.Deployment) {
+		if run.Status.Terminal() {
+			data, _ := os.ReadFile(filepath.Join(fixture.env.DataPath, "runs", run.ID+".log"))
+			logAtFinal <- string(data)
+		}
+	})
+	fixture.block(t)
+	onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
+
+	_, host, target, _ := seededTarget()
+	fixture.config.Store(&config.Config{Hosts: []config.Host{host}, Repos: []config.RepoConfig{target.Repo}})
+	fixture.unblock()
+
+	select {
+	case log := <-logAtFinal:
+		if !strings.Contains(log, "Skipped:  ") {
+			t.Errorf("final record saved before its log line:\n%s", log)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run never finished")
+	}
+}
+
 // A push queued twice for one commit runs once; the second is settled as
 // skipped when its turn comes.
 func TestDispatch_PushAlreadyDeployedWhenItStartsIsSkipped(t *testing.T) {

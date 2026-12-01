@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jancernik/deeplo/internal/api"
 )
 
 // runLogs runs `deploys logs` against the daemon at sock.
@@ -49,5 +51,28 @@ func TestLogsRequiresRunID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "run-id") || !strings.Contains(err.Error(), "history") {
 		t.Errorf("logs (no args): error should name the missing arg and point at history, got %q", err.Error())
+	}
+}
+
+func TestLogsFollow(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("follow") != "true" {
+			t.Errorf("follow not requested: %s", r.URL)
+		}
+		w.Header().Set("Trailer", api.RunStatusTrailer)
+		_, _ = w.Write([]byte("streamed\n"))
+		if r.PathValue("id") == "1700000000-aabbccdd" {
+			w.Header().Set(api.RunStatusTrailer, "success")
+		}
+	})
+	sock := startFakeDaemon(t, mux)
+
+	out, err := runLogs(t, sock, "-f", "1700000000-aabbccdd")
+	if err != nil || out != "streamed\n" {
+		t.Fatalf("follow: err=%v out=%q", err, out)
+	}
+	if _, err := runLogs(t, sock, "--follow", "1700000000-eeeeeeee"); err == nil || !strings.Contains(err.Error(), "ended before run") {
+		t.Errorf("cut stream: err=%v", err)
 	}
 }

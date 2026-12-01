@@ -252,10 +252,11 @@ func (dispatcher *Dispatcher) settle(run *state.Deployment, status state.Deploym
 	run.Status = status
 	run.Error = reason
 	run.CompletedAt = &now
+	// Log first: followers stop reading once the record is final.
+	appendRunLog(dispatcher.env, run.ID, dispatcher.logger, fmt.Sprintf("%-10s%s (%s)", titleStatus(status)+":", now.Format(time.RFC3339), reason))
 	if err := dispatcher.store.SaveDeployment(run); err != nil {
 		dispatcher.logger.Warn("failed to save deployment", "id", run.ID, "status", status, "err", err)
 	}
-	appendRunLog(dispatcher.env, run.ID, dispatcher.logger, fmt.Sprintf("%-10s%s (%s)", titleStatus(status)+":", now.Format(time.RFC3339), reason))
 }
 
 func errorText(err error) string {

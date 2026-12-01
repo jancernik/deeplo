@@ -15,8 +15,9 @@ import (
 )
 
 type FileStore struct {
-	dataPath string
-	mu       sync.Mutex
+	dataPath    string
+	mu          sync.Mutex
+	runObserver func(*Deployment)
 }
 
 func NewFileStore(dataPath string) *FileStore {
@@ -35,6 +36,15 @@ func (store *FileStore) Init() error {
 	return nil
 }
 
+// Sets a function called with a copy of each run record after it is written.
+// Calls happen in write order under the store lock, so observer must not
+// block or use the store.
+func (store *FileStore) SetRunObserver(observer func(*Deployment)) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.runObserver = observer
+}
+
 // Writes the run record to history. Executed deploys also become the latest
 // deployment of their target; other runs and teardowns do not.
 func (store *FileStore) SaveDeployment(deployment *Deployment) error {
@@ -50,6 +60,10 @@ func (store *FileStore) SaveDeployment(deployment *Deployment) error {
 
 	if err := writeJSON(store.runFilePath(deployment.ID), deployment); err != nil {
 		return fmt.Errorf("write run file %q: %w", deployment.ID, err)
+	}
+	if store.runObserver != nil {
+		// Runs after the index update and before the unlock.
+		defer store.runObserver(deployment.Clone())
 	}
 	if !deployment.Status.Executed() || deployment.Kind != KindDeploy {
 		return nil

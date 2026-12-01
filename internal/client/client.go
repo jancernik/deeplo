@@ -19,20 +19,21 @@ import (
 
 type Client struct {
 	httpClient *http.Client
-	socket     string
+	// Has no overall timeout, for responses that last as long as a run.
+	streamClient *http.Client
+	socket       string
 }
 
 func New(socketPath string) *Client {
-	return &Client{
-		socket: socketPath,
-		httpClient: &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-				},
-			},
-			Timeout: 60 * time.Second,
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		},
+	}
+	return &Client{
+		socket:       socketPath,
+		httpClient:   &http.Client{Transport: transport, Timeout: 60 * time.Second},
+		streamClient: &http.Client{Transport: transport},
 	}
 }
 
@@ -71,25 +72,61 @@ func (client *Client) Runs(ctx context.Context, project, host string, limit int)
 }
 
 func (client *Client) RunLog(ctx context.Context, id string) (string, error) {
-	resp, err := client.do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(id)+"/log")
+	resp, err := client.do(ctx, http.MethodGet, runLogPath(id))
 	if err != nil {
 		return "", err
 	}
 	defer client.closeBody(resp)
-	if resp.StatusCode != http.StatusOK {
-		if message := errorMessage(resp); message != "" {
-			return "", fmt.Errorf("%s", message)
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			return "", fmt.Errorf("run log not found: %s", id)
-		}
-		return "", fmt.Errorf("server error: %s", resp.Status)
+	if err := runLogError(resp, id); err != nil {
+		return "", err
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("read log: %w", err)
 	}
 	return string(data), nil
+}
+
+// Copies the log of run id to w as the daemon writes it and returns the run's
+// final status. Fails if the stream ends before the run finishes.
+func (client *Client) FollowRunLog(ctx context.Context, id string, w io.Writer) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://deeplo"+runLogPath(id)+"?follow=true", nil)
+	if err != nil {
+		return "", fmt.Errorf("build request: %w", err)
+	}
+	resp, err := client.streamClient.Do(req)
+	if err != nil {
+		return "", client.dialErr(err)
+	}
+	defer client.closeBody(resp)
+	if err := runLogError(resp, id); err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		return "", fmt.Errorf("read log: %w", err)
+	}
+	status := resp.Trailer.Get(api.RunStatusTrailer)
+	if status == "" {
+		return "", fmt.Errorf("log stream ended before run %s finished", id)
+	}
+	return status, nil
+}
+
+func runLogPath(id string) string {
+	return "/api/v1/runs/" + url.PathEscape(id) + "/log"
+}
+
+func runLogError(resp *http.Response, id string) error {
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	if message := errorMessage(resp); message != "" {
+		return fmt.Errorf("%s", message)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("run log not found: %s", id)
+	}
+	return fmt.Errorf("server error: %s", resp.Status)
 }
 
 func (client *Client) Refresh(ctx context.Context) (*api.RefreshResponse, error) {

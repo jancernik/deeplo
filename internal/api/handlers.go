@@ -113,18 +113,16 @@ func (server *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, RunsResponse{Runs: runs})
 }
 
+// With follow=true, streams the log until the run finishes. See RunStatusTrailer.
 func (server *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if follow, _ := strconv.ParseBool(r.URL.Query().Get("follow")); follow {
+		server.followRunLog(w, r, id)
+		return
+	}
 	logFile, err := server.config.Operations.OpenRunLog(id)
 	if err != nil {
-		switch {
-		case errors.Is(err, runlog.ErrInvalidRunID):
-			writeError(w, http.StatusBadRequest, "invalid run ID format")
-		case errors.Is(err, fs.ErrNotExist):
-			writeError(w, http.StatusNotFound, "log not found: "+id)
-		default:
-			writeError(w, http.StatusInternalServerError, "read log: "+err.Error())
-		}
+		writeRunLogError(w, id, err)
 		return
 	}
 	defer func() {
@@ -135,6 +133,17 @@ func (server *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	io.Copy(w, logFile) //nolint:errcheck
+}
+
+func writeRunLogError(w http.ResponseWriter, id string, err error) {
+	switch {
+	case errors.Is(err, runlog.ErrInvalidRunID):
+		writeError(w, http.StatusBadRequest, "invalid run ID format")
+	case errors.Is(err, fs.ErrNotExist):
+		writeError(w, http.StatusNotFound, "log not found: "+id)
+	default:
+		writeError(w, http.StatusInternalServerError, "read log: "+err.Error())
+	}
 }
 
 func (server *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {

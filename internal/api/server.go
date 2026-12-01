@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
@@ -23,6 +24,8 @@ type Operations interface {
 	LatestDeployments() ([]*state.Deployment, error)
 	Runs(project, host string, limit int) ([]*state.Deployment, error)
 	OpenRunLog(id string) (io.ReadCloser, error)
+	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
+	Subscribe(buffer int) *events.Subscription
 	Containers(ctx context.Context) []service.HostContainers
 	Probe(ctx context.Context) []service.HostProbe
 	Reload(ctx context.Context) error
@@ -43,17 +46,23 @@ type Server struct {
 	config     Config
 	httpServer *http.Server
 	listener   net.Listener
+
+	// Cancelled when Shutdown starts, which ends open streams.
+	shuttingDown   context.Context
+	signalShutdown context.CancelFunc
 }
 
 // Wires up the admin API server. Call Start to begin accepting connections.
 func New(serverConfig Config) *Server {
 	server := &Server{config: serverConfig}
+	server.shuttingDown, server.signalShutdown = context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", server.handleHealth)
 	mux.HandleFunc("GET /api/v1/deployments", server.handleDeployments)
 	mux.HandleFunc("GET /api/v1/runs", server.handleRuns)
 	mux.HandleFunc("GET /api/v1/runs/{id}/log", server.handleRunLog)
+	mux.HandleFunc("GET /api/v1/events", server.handleEvents)
 	mux.HandleFunc("POST /api/v1/refresh", server.handleRefresh)
 	mux.HandleFunc("POST /api/v1/probe", server.handleProbe)
 	mux.HandleFunc("POST /api/v1/reload", server.handleReload)
@@ -64,6 +73,7 @@ func New(serverConfig Config) *Server {
 		ReadTimeout:  60 * time.Second,
 		WriteTimeout: 60 * time.Second,
 	}
+	server.httpServer.RegisterOnShutdown(server.signalShutdown)
 	return server
 }
 
