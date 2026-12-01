@@ -18,15 +18,17 @@ import (
 )
 
 type recordingDialer struct {
-	mutex    sync.Mutex
-	commands []string
-	dials    int
+	mutex     sync.Mutex
+	commands  []string
+	dials     int
+	addresses []string
 }
 
-func (dialer *recordingDialer) Dial(context.Context, ssh.DialConfig) (ssh.Connection, error) {
+func (dialer *recordingDialer) Dial(_ context.Context, dialConfig ssh.DialConfig) (ssh.Connection, error) {
 	dialer.mutex.Lock()
 	defer dialer.mutex.Unlock()
 	dialer.dials++
+	dialer.addresses = append(dialer.addresses, dialConfig.Address)
 	return &recordingConn{dialer: dialer}, nil
 }
 

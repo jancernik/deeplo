@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,17 +244,124 @@ func TestDispatch_JoinRules(t *testing.T) {
 	}
 }
 
+// Creates a local repo whose single commit holds the seeded project's compose
+// file, so a run gets as far as dialing the host.
+func composeRepo(t *testing.T) (url, sha string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	work := t.TempDir()
+	mustGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = work
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	mustGit("init", "--initial-branch=main")
+	if err := os.MkdirAll(filepath.Join(work, "app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "app", "docker-compose.yml"), []byte("services: {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", ".")
+	mustGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+	return work, mustGit("rev-parse", "HEAD")
+}
+
+// A changed-config redeploy cannot join a forced deploy queued with the old
+// settings, since that run deploys the old ones.
+func TestDispatch_ChangedSettingsDoNotJoin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+	}{
+		{"host", func(deployConfig *config.Config) { deployConfig.Hosts[0].Address = "new.example" }},
+		{"project", func(deployConfig *config.Config) { deployConfig.Projects[0].DeploySubdir = "renamed" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newDispatchFixture(t)
+			repoURL, sha := composeRepo(t)
+			_, _, target, oldConfig := seededTarget()
+			oldConfig.Repos[0].URL = repoURL
+			oldConfig.Hosts[0].Address = "old.example"
+			target.Repo, target.Host = oldConfig.Repos[0], oldConfig.Hosts[0]
+			fixture.config.Store(oldConfig)
+			if err := fixture.store.SaveRepoState(&state.RepoState{Repo: "r1", Branch: "main", LastDeployedSha: sha}); err != nil {
+				t.Fatal(err)
+			}
+			fixture.block(t)
+
+			forced := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), planner.RepoEvent{
+				Source: planner.TriggerRedeploy, RepoName: "r1", Branch: "main", CommitSha: sha,
+				ForcedTargets: []planner.DeployTarget{target}, Redeploy: true,
+			}))
+
+			newConfig := &config.Config{
+				Hosts:    slices.Clone(oldConfig.Hosts),
+				Repos:    oldConfig.Repos,
+				Projects: slices.Clone(oldConfig.Projects),
+			}
+			tc.change(newConfig)
+			fixture.config.Store(newConfig)
+			var changed []engine.QueuedRun
+			engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, fixture.store,
+				func(ctx context.Context, event planner.RepoEvent) { changed = fixture.dispatcher.Dispatch(ctx, event) },
+				quietLogger())
+			redeploy := onlyRun(t, changed)
+			if redeploy.Joined || redeploy.ID == forced.ID {
+				t.Fatalf("changed-config redeploy joined the forced run %s: %+v", forced.ID, redeploy)
+			}
+
+			fixture.unblock()
+			fixture.waitStatus(t, forced.ID, state.StatusSuccess)
+			fixture.waitStatus(t, redeploy.ID, state.StatusSuccess)
+			fixture.dialer.mutex.Lock()
+			defer fixture.dialer.mutex.Unlock()
+			want := []string{"old.example", newConfig.Hosts[0].Address}
+			if !slices.Equal(fixture.dialer.addresses, want) {
+				t.Errorf("dialed %q, want %q", fixture.dialer.addresses, want)
+			}
+		})
+	}
+}
+
+// Holds each deploy in DeployStarted until release is closed.
+type gatedReporter struct {
+	reporter.Reporter
+	started chan struct{}
+	release chan struct{}
+}
+
+func (gate *gatedReporter) DeployStarted(context.Context, reporter.DeployInfo, string) string {
+	gate.started <- struct{}{}
+	<-gate.release
+	return ""
+}
+
 // Once a run starts, a new request queues a new run.
 func TestDispatch_RunningRunIsNotJoined(t *testing.T) {
 	fixture := newDispatchFixture(t)
-	fixture.block(t)
-	first := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
-	fixture.unblock()
-	fixture.waitStatus(t, first.ID, state.StatusFailed)
+	gate := &gatedReporter{Reporter: reporter.Noop(), started: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() { close(gate.release) })
+	dispatcher := engine.NewDispatcher(fixture.config.Load, fixture.env, fixture.runner, fixture.dialer,
+		fixture.store, gate, nil, quietLogger())
 
-	second := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
+	first := onlyRun(t, dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
+	select {
+	case <-gate.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first run did not start")
+	}
+
+	second := onlyRun(t, dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
 	if second.Joined || second.ID == first.ID {
-		t.Fatalf("second = %+v, want a new run", second)
+		t.Fatalf("second = %+v, want a new run while %s is running", second, first.ID)
 	}
 }
 
