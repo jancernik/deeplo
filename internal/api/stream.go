@@ -20,12 +20,18 @@ var eventsHeartbeat = 15 * time.Second
 
 // Prepares a long-lived response. It lifts the server's write timeout and
 // returns a context that also ends when the server starts shutting down.
+// Ending it interrupts a write blocked on a client that stopped reading.
 func (server *Server) startStream(w http.ResponseWriter, r *http.Request) (context.Context, *http.ResponseController, context.CancelFunc) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetWriteDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(r.Context())
 	stopAfter := context.AfterFunc(server.shuttingDown, cancel)
+	stopInterrupt := context.AfterFunc(ctx, func() {
+		_ = controller.SetWriteDeadline(time.Now())
+	})
 	return ctx, controller, func() {
+		// Stop the interrupt first: a normal end still writes its trailer.
+		stopInterrupt()
 		stopAfter()
 		cancel()
 	}

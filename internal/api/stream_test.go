@@ -257,3 +257,86 @@ func TestShutdown_EndsOpenStreams(t *testing.T) {
 		t.Errorf("socket left behind: %v", err)
 	}
 }
+
+// Shutdown must also end streams blocked writing to a client that stopped
+// reading.
+func TestShutdown_EndsStreamsBlockedOnSlowReaders(t *testing.T) {
+	server, runsDir := newTestServer(t, func(ops *fakeOps) {
+		ops.subscribe = func(int) *events.Subscription {
+			bus := events.NewBus()
+			subscription := bus.Subscribe(256)
+			for range 256 {
+				bus.PublishRun(&state.Deployment{ID: "a", Error: strings.Repeat("x", 64<<10)})
+			}
+			return subscription
+		}
+	})
+	saveStreamRun(t, storeOf(server), state.StatusRunning)
+	appendStreamLog(t, runsDir, strings.Repeat(strings.Repeat("x", 1023)+"\n", 16<<10))
+
+	server.config.SocketPath = filepath.Join(t.TempDir(), "deeplo.sock")
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/runs/" + streamRunID + "/log?follow=true", "/api/v1/events"} {
+		conn, err := net.Dial("unix", server.config.SocketPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := io.WriteString(conn, "GET "+path+" HTTP/1.1\r\nHost: deeplo\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Let both handlers fill the socket buffers.
+	time.Sleep(300 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+type deadlineRecorder struct {
+	httptest.ResponseRecorder
+	deadlines chan time.Time
+}
+
+func (recorder *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	recorder.deadlines <- deadline
+	return nil
+}
+
+// Shutdown interrupts a stream's writes. A normal end must not, since the
+// trailer is written after the handler returns.
+func TestStartStream_InterruptsWritesOnlyWhenCut(t *testing.T) {
+	server, _ := newTestServer(t, nil)
+	recorder := &deadlineRecorder{deadlines: make(chan time.Time, 4)}
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+
+	_, _, stop := server.startStream(recorder, request)
+	if deadline := <-recorder.deadlines; !deadline.IsZero() {
+		t.Fatalf("first deadline = %v, want the timeout lifted", deadline)
+	}
+	stop()
+	select {
+	case deadline := <-recorder.deadlines:
+		t.Fatalf("normal end set deadline %v", deadline)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	ctx, _, stop := server.startStream(recorder, request)
+	defer stop()
+	<-recorder.deadlines
+	server.signalShutdown()
+	<-ctx.Done()
+	select {
+	case deadline := <-recorder.deadlines:
+		if deadline.IsZero() || deadline.After(time.Now()) {
+			t.Errorf("shutdown deadline = %v, want one already passed", deadline)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not interrupt writes")
+	}
+}
