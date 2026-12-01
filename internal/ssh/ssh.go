@@ -1,7 +1,10 @@
 // Package ssh implements SSH-based remote host connectivity.
 package ssh
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 type DialConfig struct {
 	Address        string
@@ -15,6 +18,11 @@ type DialConfig struct {
 // Executor runs commands on a remote host.
 type Executor interface {
 	Run(ctx context.Context, cmd string) (stdout, stderr string, err error)
+}
+
+// Implemented by connections that can copy a command's output as it arrives.
+type Streamer interface {
+	Stream(ctx context.Context, cmd string, stdout, stderr io.Writer) error
 }
 
 // FileTransfer copies files to a remote host.

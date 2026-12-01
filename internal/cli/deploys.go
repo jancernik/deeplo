@@ -2,9 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jancernik/deeplo/internal/api"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
@@ -26,14 +28,17 @@ func DeploysCmd() *cobra.Command {
 func newDeploysStateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "state",
-		Short: "Show the latest recorded deployment per project and host",
-		Long:  `Show the latest recorded deployment state per project-host pair.`,
+		Short: "Show the deploy status of each project and host",
+		Long: `Show the deploy status of each configured project and host.
+
+A target is out-of-date when its branch has commits touching its watched
+paths that are not deployed yet.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := daemonClient().Deployments(cmd.Context())
+			resp, err := daemonClient().Status(cmd.Context())
 			if err != nil {
 				return err
 			}
-			return printDeploysStateTable(cmd, resp.Deployments)
+			return printStatusTable(cmd, resp)
 		},
 	}
 }
@@ -50,49 +55,55 @@ func newDeploysContainersCmd() *cobra.Command {
 	}
 }
 
-func printDeploysStateTable(cmd *cobra.Command, deployments []*state.Deployment) error {
+func printStatusTable(cmd *cobra.Command, status *api.StatusResponse) error {
+	if status.Paused {
+		errOut := cmd.ErrOrStderr()
+		fmt.Fprintln(errOut, "Deploys are paused until the config is fixed:") //nolint:errcheck
+		for _, issue := range status.Issues {
+			fmt.Fprintf(errOut, "  %s: %s\n", issue.Field, issue.Message) //nolint:errcheck
+		}
+	}
 	out := cmd.OutOrStdout()
-	if len(deployments) == 0 {
-		fmt.Fprintln(out, "No deployments recorded yet.")                                        //nolint:errcheck
-		fmt.Fprintln(out, "Trigger one by pushing to a tracked branch, or wait for the poller.") //nolint:errcheck
+	if len(status.Targets) == 0 {
+		fmt.Fprintln(out, "No projects configured.") //nolint:errcheck
 		return nil
 	}
 
 	hasReporting := false
-	for _, deployment := range deployments {
-		if deployment.ReportToken != "" || deployment.ReportStatus != "" {
+	for _, target := range status.Targets {
+		if latest := target.Latest; latest != nil && (latest.ReportToken != "" || latest.ReportStatus != "") {
 			hasReporting = true
 			break
 		}
 	}
 
 	writer := newTabWriter(out)
+	header := "PROJECT\tHOST\tSTATE\tCOMMIT\tHEAD\tTRIGGER\tWHEN"
 	if hasReporting {
-		fmt.Fprintln(writer, "PROJECT\tHOST\tSTATUS\tCOMMIT\tTRIGGER\tREPORT\tWHEN") //nolint:errcheck
-	} else {
-		fmt.Fprintln(writer, "PROJECT\tHOST\tSTATUS\tCOMMIT\tTRIGGER\tWHEN") //nolint:errcheck
+		header = "PROJECT\tHOST\tSTATE\tCOMMIT\tHEAD\tTRIGGER\tREPORT\tWHEN"
 	}
-	for _, deployment := range deployments {
-		if hasReporting {
-			reportStatus := deployment.ReportStatus
-			if reportStatus == "" && deployment.ReportError != "" {
-				reportStatus = "error"
+	fmt.Fprintln(writer, header) //nolint:errcheck
+	for _, target := range status.Targets {
+		commit, trigger, report, when := "-", "-", "-", "-"
+		if latest := target.Latest; latest != nil {
+			commit = shortCommit(latest.CommitSha)
+			trigger = latest.TriggerSource
+			when = formatRelativeTime(latest.StartedAt)
+			if latest.ReportStatus != "" {
+				report = latest.ReportStatus
+			} else if latest.ReportError != "" {
+				report = "error"
 			}
-			if reportStatus == "" {
-				reportStatus = "-"
-			}
-			fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
-				deployment.Project, deployment.Host, formatStatus(deployment.Status),
-				shortCommit(deployment.CommitSha), deployment.TriggerSource,
-				reportStatus, formatRelativeTime(deployment.StartedAt),
-			)
-		} else {
-			fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
-				deployment.Project, deployment.Host, formatStatus(deployment.Status),
-				shortCommit(deployment.CommitSha), deployment.TriggerSource,
-				formatRelativeTime(deployment.StartedAt),
-			)
 		}
+		head := "-"
+		if target.Head != "" {
+			head = shortCommit(target.Head)
+		}
+		columns := []string{target.Project, target.Host, target.State, commit, head, trigger}
+		if hasReporting {
+			columns = append(columns, report)
+		}
+		fmt.Fprintln(writer, strings.Join(append(columns, when), "\t")) //nolint:errcheck
 	}
 	return writer.Flush()
 }

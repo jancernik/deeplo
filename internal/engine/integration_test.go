@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -275,6 +276,15 @@ func TestReloadTeardownRedeployCycle(t *testing.T) {
 		t.Fatalf("expected compose.yaml in remote dir after deploy: %v", err)
 	}
 	assertContainerRunning(t, "app", true)
+	runLog, err := os.ReadFile(filepath.Join(env.bootstrapConfig.DataPath, "runs", depl.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Compose output is streamed into the log between the header and the result.
+	composeSection := regexp.MustCompile(`(?s)Running docker compose up in .*\n\n--- docker compose up ---\n.*Container .*\n\[[0-9:]+Z\] Deploy succeeded`)
+	if !composeSection.Match(runLog) {
+		t.Errorf("run log lacks the streamed compose output:\n%s", runLog)
+	}
 
 	// Phase 2: reload removes the target → teardown
 	env.current.Store(env.configWithout)

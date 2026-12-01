@@ -22,6 +22,7 @@ import (
 // The operations the admin API exposes, implemented by *service.Service.
 type Operations interface {
 	LatestDeployments() ([]*state.Deployment, error)
+	Status(ctx context.Context) (*service.Status, error)
 	Runs(project, host string, limit int) ([]*state.Deployment, error)
 	OpenRunLog(id string) (io.ReadCloser, error)
 	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
@@ -60,6 +61,7 @@ func New(serverConfig Config) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", server.handleHealth)
 	mux.HandleFunc("GET /api/v1/deployments", server.handleDeployments)
+	mux.HandleFunc("GET /api/v1/status", server.handleStatus)
 	mux.HandleFunc("GET /api/v1/runs", server.handleRuns)
 	mux.HandleFunc("GET /api/v1/runs/{id}/log", server.handleRunLog)
 	mux.HandleFunc("GET /api/v1/events", server.handleEvents)

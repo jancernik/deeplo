@@ -249,6 +249,7 @@ func (app *App) Run(ctx context.Context) error {
 		Dialer:     dialer,
 		Events:     app.events,
 		MirrorHead: getMirrorHead,
+		DiffFiles:  mirrorDiff(resolveRepoMirror),
 		Dispatch:   dispatcher.Dispatch,
 		Reload:     app.reloader.Reload,
 		DeployCtx:  opsCtx,
@@ -502,6 +503,17 @@ func resolveMirror(repoURL, branch, dataPath string, source bootstrap.Source, ss
 		}
 	}
 	return nil, "", false
+}
+
+// Lists the files changed between two commits in a repo's local mirror.
+func mirrorDiff(resolve func(repoURL, branch string) (engine.MirrorRepo, string, bool)) func(ctx context.Context, repoURL, branch, from, to string) ([]string, error) {
+	return func(ctx context.Context, repoURL, branch, from, to string) ([]string, error) {
+		repoMirror, _, ok := resolve(repoURL, branch)
+		if !ok {
+			return nil, fmt.Errorf("no local mirror for %s", repoURL)
+		}
+		return repoMirror.DiffFiles(ctx, from, to)
+	}
 }
 
 func isConfigRepo(repoName, configRepoFullName string, repos []config.RepoConfig) bool {

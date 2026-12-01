@@ -5,6 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jancernik/deeplo/internal/api"
+	"github.com/jancernik/deeplo/internal/state"
 )
 
 // runDeploys runs `deploys <args>` against the daemon at sock.
@@ -23,19 +27,49 @@ func TestDeploysStateRequiresDaemon(t *testing.T) {
 	}
 }
 
-// TestDeploysStateEmptyState verifies `deploys state` prints a helpful message
-// when no deployments are recorded.
-func TestDeploysStateEmptyState(t *testing.T) {
+func TestDeploysStateNoProjects(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/deployments", serveJSON(map[string]any{"deployments": []any{}}))
-	sock := startFakeDaemon(t, mux)
-
-	out, err := runDeploys(t, sock, "state")
-	if err != nil {
-		t.Fatalf("deploys state: unexpected error: %v", err)
+	mux.HandleFunc("/api/v1/status", serveJSON(map[string]any{"paused": false, "targets": []any{}}))
+	out, err := runDeploys(t, startFakeDaemon(t, mux), "state")
+	if err != nil || out != "No projects configured.\n" {
+		t.Errorf("out=%q err=%v", out, err)
 	}
-	if !strings.Contains(out, "No deployments recorded yet") {
-		t.Errorf("deploys state: expected empty-state message, got:\n%s", out)
+}
+
+func TestDeploysStateTable(t *testing.T) {
+	when := time.Now().Add(-2 * time.Hour).UTC()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/status", serveJSON(api.StatusResponse{
+		Paused: true,
+		Issues: []api.StatusIssue{{Field: "projects[1].deploy_subdir", Message: "must stay inside deploy_dir"}},
+		Targets: []api.TargetStatus{
+			{Project: "web", Host: "vm-1", State: "out-of-date", Head: "def5678000",
+				Latest: &state.Deployment{CommitSha: "abc1234000", TriggerSource: "poll", StartedAt: when}},
+			{Project: "api", Host: "vm-1", State: "not-deployed"},
+		},
+	}))
+	withAdminSocket(t, startFakeDaemon(t, mux))
+	out, errOut, err := runCmd(t, DeploysCmd(), []string{"deploys", "state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	want := [][]string{
+		{"PROJECT", "HOST", "STATE", "COMMIT", "HEAD", "TRIGGER", "WHEN"},
+		{"web", "vm-1", "out-of-date", "abc1234", "def5678", "poll", "2h", "ago"},
+		{"api", "vm-1", "not-deployed", "-", "-", "-", "-"},
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("output:\n%s", out)
+	}
+	for i, fields := range want {
+		if got := strings.Fields(lines[i]); strings.Join(got, " ") != strings.Join(fields, " ") {
+			t.Errorf("line %d = %q, want %q", i, got, fields)
+		}
+	}
+	if errOut != "Deploys are paused until the config is fixed:\n  projects[1].deploy_subdir: must stay inside deploy_dir\n" {
+		t.Errorf("stderr = %q", errOut)
 	}
 }
 
@@ -52,5 +86,35 @@ func TestDeploysContainersEmptyState(t *testing.T) {
 	}
 	if !strings.Contains(out, "No hosts configured") {
 		t.Errorf("deploys containers (empty): expected empty-state message, got:\n%s", out)
+	}
+}
+
+// The REPORT column appears once any deploy was reported, and a failed report shows as error.
+func TestDeploysStateReportColumn(t *testing.T) {
+	when := time.Now().Add(-time.Minute).UTC()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/status", serveJSON(api.StatusResponse{Targets: []api.TargetStatus{
+		{Project: "web", Host: "vm-1", State: "in-sync", Head: "abc1234000",
+			Latest: &state.Deployment{CommitSha: "abc1234000", TriggerSource: "webhook", StartedAt: when, ReportStatus: "success"}},
+		{Project: "api", Host: "vm-1", State: "failed", Head: "abc1234000",
+			Latest: &state.Deployment{CommitSha: "abc1234000", TriggerSource: "webhook", StartedAt: when, ReportError: "401"}},
+	}}))
+	out, err := runDeploys(t, startFakeDaemon(t, mux), "state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	want := []string{
+		"PROJECT HOST STATE COMMIT HEAD TRIGGER REPORT WHEN",
+		"web vm-1 in-sync abc1234 abc1234 webhook success 1m ago",
+		"api vm-1 failed abc1234 abc1234 webhook error 1m ago",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("output:\n%s", out)
+	}
+	for i, line := range lines {
+		if strings.Join(strings.Fields(line), " ") != want[i] {
+			t.Errorf("line %d = %q, want %q", i, line, want[i])
+		}
 	}
 }

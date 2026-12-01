@@ -1,13 +1,16 @@
 package compose
 
+import "io"
+
 type DeployOptions struct {
 	ComposeFiles []string
 	PersistFiles []string
+	// Receives the output of `docker compose up` as it is produced, when set.
+	Output io.Writer
 }
 
 type DeployResult struct {
-	Services      []ServiceStatus
-	ComposeOutput string // combined stdout+stderr from `docker compose up`
+	Services []ServiceStatus
 }
 
 // One row from `docker compose ps --format json`.

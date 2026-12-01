@@ -22,12 +22,12 @@ deeplo deploys [flags] <subcommand> [command flags]
 
 Aliases: `deployments`
 
-| Subcommand      | Description                                              |
-| --------------- | -------------------------------------------------------- |
-| `containers`    | SSH into each host and show observed container state     |
-| `history`       | List recent deploy runs                                  |
-| `logs <run-id>` | Print the log for a deploy run                           |
-| `state`         | Show the latest recorded deployment per project and host |
+| Subcommand      | Description                                          |
+| --------------- | ---------------------------------------------------- |
+| `containers`    | SSH into each host and show observed container state |
+| `history`       | List recent deploy runs                              |
+| `logs <run-id>` | Print the log for a deploy run                       |
+| `state`         | Show the deploy status of each project and host      |
 
 `deploys history` flags:
 
@@ -39,9 +39,10 @@ Aliases: `deployments`
 
 `deploys logs` flags:
 
-| Flag             | Default | Description                          |
-| ---------------- | ------- | ------------------------------------ |
-| `--follow`, `-f` | `false` | Keep printing until the run finishes |
+| Flag             | Default | Description                                                            |
+| ---------------- | ------- | ---------------------------------------------------------------------- |
+| `--follow`, `-f` | `false` | Keep printing until the run finishes                                   |
+| `--exit-status`  | `false` | With `--follow`, exit with status 1 if the run failed or was cancelled |
 
 Use `deploys history` to find run IDs for `deploys logs <run-id>`. With `--follow`, the command exits once the run finishes, and fails if the daemon stops first.
 
@@ -56,7 +57,20 @@ A run is recorded when it is queued, so history also lists runs that have not st
 | `skipped`   | Not needed when its turn came, for example the target was removed |
 | `cancelled` | The daemon stopped before the run started                         |
 
-Removing a target from the config, or changing its remote directory, records a teardown run with the trigger `removal`. `deploys state` only shows deploys that reached the host.
+Removing a target from the config, or changing its remote directory, records a teardown run with the trigger `removal`.
+
+`deploys state` lists every configured target. `COMMIT` is the latest deploy that reached the host and `HEAD` is the newest known commit on its branch:
+
+| State          | Meaning                                                        |
+| -------------- | -------------------------------------------------------------- |
+| `in-sync`      | Runs the newest commit that touches its watched paths          |
+| `out-of-date`  | Newer commits touch its watched paths and are not deployed yet |
+| `queued`       | A deploy is waiting for the host or project to be free         |
+| `deploying`    | A deploy is running                                            |
+| `failed`       | The latest deploy failed                                       |
+| `not-deployed` | Never deployed                                                 |
+
+While the config has errors, `deploys state` also reports that deploys are paused.
 
 ### `deeplo health`
 
