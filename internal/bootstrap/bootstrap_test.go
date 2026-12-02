@@ -46,6 +46,7 @@ func clearBootstrapEnv(t *testing.T) {
 		"DEEPLO_SSH_PRIVATE_KEY_FILE", "DEEPLO_SSH_USER", "DEEPLO_SSH_PORT",
 		"DEEPLO_HTTP_PORT", "DEEPLO_PUBLIC_URL", "DEEPLO_UNIX_SOCKET",
 		"DEEPLO_LOG_SERVER", "DEEPLO_LOG_SERVER_PORT",
+		"DEEPLO_DASHBOARD", "DEEPLO_DASHBOARD_PORT", "DEEPLO_DASHBOARD_TOKEN_FILE",
 		"DEEPLO_MAX_WORKERS", "DEEPLO_HOST_PARALLEL",
 		"DEEPLO_DEPLOY_TIMEOUT", "DEEPLO_SHUTDOWN_GRACE",
 		"DEEPLO_LOG_RETENTION_DAYS",
@@ -1080,5 +1081,70 @@ func TestResolve_Git_UnsafeDeploySubdirKeepsCache(t *testing.T) {
 	}
 	if got := rc.Config.Projects[0].DeploySubdir; got != "p1" {
 		t.Errorf("deploy_subdir = %q, want cached p1", got)
+	}
+}
+
+func TestLoadEnv_Dashboard(t *testing.T) {
+	env := bootstrap.LoadEnvFrom(func(string) string { return "" })
+	if env.Dashboard || env.DashboardPort != 8471 || env.DashboardTokenFile != "" {
+		t.Errorf("defaults = %v %d %q", env.Dashboard, env.DashboardPort, env.DashboardTokenFile)
+	}
+	values := map[string]string{
+		"DEEPLO_DASHBOARD":            "true",
+		"DEEPLO_DASHBOARD_PORT":       "9200",
+		"DEEPLO_DASHBOARD_TOKEN_FILE": "/etc/deeplo/keys/dashboard_token",
+	}
+	env = bootstrap.LoadEnvFrom(func(key string) string { return values[key] })
+	if !env.Dashboard || env.DashboardPort != 9200 || env.DashboardTokenFile != "/etc/deeplo/keys/dashboard_token" {
+		t.Errorf("loaded = %v %d %q", env.Dashboard, env.DashboardPort, env.DashboardTokenFile)
+	}
+}
+
+func TestValidate_Dashboard(t *testing.T) {
+	cases := []struct {
+		name  string
+		apply func(*bootstrap.Config)
+		want  string
+	}{
+		{"disabled ignores dashboard settings", func(env *bootstrap.Config) { env.DashboardPort = 0 }, ""},
+		{"enabled and valid", func(env *bootstrap.Config) { env.Dashboard = true }, ""},
+		{"token file required", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardTokenFile = true, ""
+		}, "DEEPLO_DASHBOARD_TOKEN_FILE: required when DEEPLO_DASHBOARD=true"},
+		{"port out of range", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardPort = true, 70000
+		}, "DEEPLO_DASHBOARD_PORT: must be 1–65535, got 70000"},
+		{"port shared with http", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardPort = true, 8470
+		}, "DEEPLO_DASHBOARD_PORT: must differ from DEEPLO_HTTP_PORT"},
+		{"port shared with a dedicated log server", func(env *bootstrap.Config) {
+			env.Dashboard, env.LogServer, env.LogServerPort = true, true, 8471
+		}, "DEEPLO_DASHBOARD_PORT: must differ from DEEPLO_LOG_SERVER_PORT"},
+		{"log server off may use the port", func(env *bootstrap.Config) {
+			env.Dashboard, env.LogServerPort = true, 8471
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := &bootstrap.Config{
+				Source:             bootstrap.SourceLocal,
+				DataPath:           "/var/lib/deeplo",
+				SSHPrivateKeyFile:  "/run/secrets/deploy_key",
+				SSHPort:            22,
+				SSHHostKeyPolicy:   "accept-new",
+				HTTPPort:           8470,
+				LogServerPort:      8470,
+				DashboardPort:      8471,
+				DashboardTokenFile: "/etc/deeplo/keys/dashboard_token",
+			}
+			tc.apply(env)
+			var got []string
+			for _, issue := range env.Validate() {
+				got = append(got, issue.Field+": "+issue.Message)
+			}
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || got[0] != tc.want) {
+				t.Errorf("issues = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

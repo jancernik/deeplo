@@ -324,6 +324,8 @@ DEEPLO_SSH_USER=deploy
 
 # DEEPLO_PUBLIC_URL=https://deeplo.example.com
 # DEEPLO_LOG_SERVER=true
+# DEEPLO_DASHBOARD=true
+# DEEPLO_DASHBOARD_TOKEN_FILE=${KEYS_DIR}/dashboard_token
 # DEEPLO_LOG_LEVEL=debug
 EOF
 		run_root chown "root:root" "$ENV_FILE"

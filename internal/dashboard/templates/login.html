@@ -1,0 +1,8 @@
+{{define "content"}}<form class="login" method="post" action="/login">
+<h1>deeplo</h1>
+<label for="token">Token</label>
+<input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
+{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+<button type="submit">Log in</button>
+</form>
+{{end}}

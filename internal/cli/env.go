@@ -114,6 +114,7 @@ func runEnvCheck(cmd *cobra.Command, path string) error {
 	checkFile("DEEPLO_SSH_PRIVATE_KEY_FILE", env.SSHPrivateKeyFile)
 	checkFile("DEEPLO_GITHUB_WEBHOOK_SECRET_FILE", env.GitHubWebhookSecretFile)
 	checkFile("DEEPLO_GITHUB_TOKEN_FILE", env.GitHubTokenFile)
+	checkFile("DEEPLO_DASHBOARD_TOKEN_FILE", env.DashboardTokenFile)
 	if env.SSHHostKeyPolicy == "strict" {
 		checkFile("DEEPLO_SSH_KNOWN_HOSTS", env.SSHKnownHosts)
 	}
