@@ -8,39 +8,78 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/jancernik/deeplo/internal/engine"
+	"github.com/jancernik/deeplo/internal/events"
+	"github.com/jancernik/deeplo/internal/httpstream"
+	"github.com/jancernik/deeplo/internal/service"
+	"github.com/jancernik/deeplo/internal/state"
+	"github.com/jancernik/deeplo/internal/utils"
 )
 
 //go:embed templates static
 var files embed.FS
 
-var pages = []string{"login", "home"}
+var pages = []string{"login", "overview", "runs", "run", "error"}
+
+// The operations the dashboard uses, implemented by *service.Service.
+type Operations interface {
+	Status(ctx context.Context) (*service.Status, error)
+	Runs(project, host string, limit int) ([]*state.Deployment, error)
+	Run(id string) (*state.Deployment, error)
+	OpenRunLog(id string) (io.ReadCloser, error)
+	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
+	Subscribe(buffer int) *events.Subscription
+	Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error)
+}
 
 type Config struct {
-	Port    int
-	Token   string
-	Version string
-	Logger  *slog.Logger
+	Port       int
+	Token      string
+	Version    string
+	Operations Operations
+	Logger     *slog.Logger
 }
 
 type Server struct {
 	config     Config
 	sessions   *sessions
 	templates  map[string]*template.Template
+	streams    *httpstream.Streams
 	httpServer *http.Server
 	listener   net.Listener
 }
 
+var templateFuncs = template.FuncMap{
+	"ago":   func(when time.Time) string { return utils.RelativeTime(when, time.Now()) },
+	"short": shortSha,
+	"stamp": func(when time.Time) string { return when.UTC().Format("2006-01-02 15:04:05 UTC") },
+	"lastRun": func(target service.TargetStatus) *state.Deployment {
+		if len(target.Active) > 0 {
+			return target.Active[len(target.Active)-1]
+		}
+		return target.Latest
+	},
+}
+
 // Builds the server and parses every template, so a broken one fails startup.
 func New(config Config) (*Server, error) {
-	server := &Server{config: config, sessions: newSessions(config.Token), templates: make(map[string]*template.Template)}
+	server := &Server{
+		config:    config,
+		sessions:  newSessions(config.Token),
+		templates: make(map[string]*template.Template),
+		streams:   httpstream.New(),
+	}
 	for _, name := range pages {
-		parsed, err := template.ParseFS(files, "templates/base.html", "templates/"+name+".html")
+		parsed, err := template.New(name).Funcs(templateFuncs).ParseFS(files, "templates/base.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse %s template: %w", name, err)
 		}
@@ -53,6 +92,7 @@ func New(config Config) (*Server, error) {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	server.httpServer.RegisterOnShutdown(server.streams.CloseAll)
 	return server, nil
 }
 
@@ -65,7 +105,13 @@ func (server *Server) routes() http.Handler {
 	mux.HandleFunc("POST /logout", server.logout)
 
 	private := http.NewServeMux()
-	private.HandleFunc("GET /{$}", server.home)
+	private.HandleFunc("GET /{$}", server.overview)
+	private.HandleFunc("GET /runs", server.runs)
+	private.HandleFunc("GET /runs/{id}", server.run)
+	private.HandleFunc("GET /runs/{id}/log/stream", server.logStream)
+	private.HandleFunc("GET /events", server.events)
+	private.HandleFunc("POST /deploy", server.deploy)
+	private.HandleFunc("/", server.notFound)
 	mux.Handle("/", server.requireSession(private))
 
 	return securityHeaders(http.NewCrossOriginProtection().Handler(mux))
@@ -90,40 +136,46 @@ func (server *Server) Shutdown(ctx context.Context) error {
 	return server.httpServer.Shutdown(ctx)
 }
 
-// Pages redirect a request without a valid session to the login page; other
-// requests get 401.
+// Pages redirect a request without a valid session to the login page. Live
+// updates and actions get 401, so scripts never swap in the login page.
 func (server *Server) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case server.sessions.valid(r):
 			next.ServeHTTP(w, r)
-		case r.Method == http.MethodGet || r.Method == http.MethodHead:
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isLiveRequest(r):
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		default:
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		}
 	})
 }
 
+func isLiveRequest(r *http.Request) bool {
+	return r.URL.Query().Has("partial") || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+}
+
 func (server *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	next := r.URL.Query().Get("next")
 	if server.sessions.valid(r) {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
 		return
 	}
-	server.render(w, http.StatusOK, "login", pageData{Title: "Log in"})
+	server.render(w, r, http.StatusOK, "login", pageData{Title: "Log in", Next: next})
 }
 
 func (server *Server) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	next := r.PostFormValue("next")
 	if !server.sessions.tokenMatches(r.PostFormValue("token")) {
 		server.config.Logger.Warn("dashboard login failed", "remote", r.RemoteAddr)
-		server.render(w, http.StatusUnauthorized, "login", pageData{Title: "Log in", Error: "Invalid token."})
+		server.render(w, r, http.StatusUnauthorized, "login", pageData{Title: "Log in", Next: next, Error: "Invalid token."})
 		return
 	}
 	cookie := server.sessions.issue()
 	cookie.Secure = isHTTPS(r)
 	http.SetCookie(w, cookie)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
 }
 
 func (server *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -131,21 +183,47 @@ func (server *Server) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (server *Server) home(w http.ResponseWriter, _ *http.Request) {
-	server.render(w, http.StatusOK, "home", pageData{Title: "Overview", SignedIn: true})
+// Accepts only a local path, so the login form cannot redirect off the site.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n") {
+		return "/"
+	}
+	return next
 }
 
 type pageData struct {
 	Title    string
 	Version  string
 	SignedIn bool
+	Nav      string
 	Error    string
+	Next     string
+	// URL of the page's live region.
+	Partial string
+
+	Status *service.Status
+
+	Runs     []*state.Deployment
+	Project  string
+	Host     string
+	Projects []string
+	Hosts    []string
+
+	Run       *state.Deployment
+	Log       string
+	Streaming bool
 }
 
-func (server *Server) render(w http.ResponseWriter, status int, name string, data pageData) {
+// Renders the page, or only its live region when the request asks for it.
+func (server *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
 	data.Version = server.config.Version
+	data.SignedIn = server.sessions.valid(r)
+	entry := "base"
+	if r.URL.Query().Has("partial") {
+		entry = "live"
+	}
 	var body bytes.Buffer
-	if err := server.templates[name].ExecuteTemplate(&body, "base", data); err != nil {
+	if err := server.templates[name].ExecuteTemplate(&body, entry, data); err != nil {
 		server.config.Logger.Error("render dashboard page", "page", name, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -174,4 +252,11 @@ func cacheFor(maxAge time.Duration, next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())))
 		next.ServeHTTP(w, r)
 	})
+}
+
+func shortSha(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
 }

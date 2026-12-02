@@ -112,6 +112,7 @@ func (app *App) Run(ctx context.Context) error {
 	}
 	app.events = events.NewBus()
 	app.store.SetRunObserver(app.events.PublishRun)
+	app.store.SetRepoObserver(app.events.RepoObserver())
 	if failed, cancelled, err := app.store.RecoverInterruptedRuns(); err != nil {
 		app.logger.Warn("could not settle interrupted runs", "err", err)
 	} else if failed+cancelled > 0 {
@@ -183,7 +184,7 @@ func (app *App) Run(ctx context.Context) error {
 		engine.ReconcileProjectChanges(opsCtx, oldConfig, newConfig, app.store, app.deployHandler, app.logger)
 	}
 
-	onConfigReload := newReloadHandler(
+	handleReload := newReloadHandler(
 		func(newConfig *config.Config) {
 			app.watcher.restart(opsCtx, buildWatcher(newConfig, getConfig, app.env, app.reloader, app.deployHandler, reloadConfigRepo, app.store, sshEnv, app.logger))
 			app.logger.Info("watcher restarted with reloaded config")
@@ -194,6 +195,10 @@ func (app *App) Run(ctx context.Context) error {
 		},
 	)
 
+	onConfigReload := func(oldConfig, newConfig *config.Config) {
+		handleReload(oldConfig, newConfig)
+		app.events.Publish(events.Event{Type: events.TypeConfig})
+	}
 	app.reloader = newConfigReloader(app.env, &app.config, onConfigReload, app.logger)
 
 	dispatcher := engine.NewDispatcher(getConfig, app.env, app.runner, dialer, app.store, reporter, sshEnv, app.logger)
@@ -271,7 +276,7 @@ func (app *App) Run(ctx context.Context) error {
 		return fmt.Errorf("admin server: %w", err)
 	}
 	if app.env.Dashboard {
-		if err := app.startDashboard(); err != nil {
+		if err := app.startDashboard(operations); err != nil {
 			return err
 		}
 	}
@@ -335,16 +340,17 @@ func (app *App) Run(ctx context.Context) error {
 	return nil
 }
 
-func (app *App) startDashboard() error {
+func (app *App) startDashboard(operations dashboard.Operations) error {
 	token, err := dashboard.ReadToken(app.env.DashboardTokenFile)
 	if err != nil {
 		return err
 	}
 	app.dashboard, err = dashboard.New(dashboard.Config{
-		Port:    app.env.DashboardPort,
-		Token:   token,
-		Version: build.Version,
-		Logger:  app.logger.With("component", "dashboard"),
+		Port:       app.env.DashboardPort,
+		Token:      token,
+		Version:    build.Version,
+		Operations: operations,
+		Logger:     app.logger.With("component", "dashboard"),
 	})
 	if err != nil {
 		return err

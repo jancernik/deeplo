@@ -15,6 +15,10 @@ type Type string
 const (
 	// A run record was written. Run holds the record as saved.
 	TypeRun Type = "run"
+	// A repo's seen or deployed commit changed. Repo holds the saved state.
+	TypeRepo Type = "repo"
+	// A new deploy config was applied.
+	TypeConfig Type = "config"
 )
 
 // Subscribers share each event, so they must treat it as read-only.
@@ -23,6 +27,7 @@ type Event struct {
 	Type Type              `json:"type"`
 	Time time.Time         `json:"time"`
 	Run  *state.Deployment `json:"run,omitempty"`
+	Repo *state.RepoState  `json:"repo,omitempty"`
 }
 
 var (
@@ -105,6 +110,25 @@ func (bus *Bus) Publish(event Event) {
 // Matches state.FileStore.SetRunObserver.
 func (bus *Bus) PublishRun(run *state.Deployment) {
 	bus.Publish(Event{Type: TypeRun, Run: run})
+}
+
+// Returns a state.FileStore repo observer that publishes only when a repo's
+// seen or deployed commit changes. The poller saves repo state on every poll.
+func (bus *Bus) RepoObserver() func(*state.RepoState) {
+	type commits struct{ seen, deployed string }
+	var mutex sync.Mutex
+	last := make(map[string]commits)
+	return func(repo *state.RepoState) {
+		key := repo.Repo + "\x00" + repo.Branch
+		current := commits{repo.LastSeenSha, repo.LastDeployedSha}
+		mutex.Lock()
+		changed := last[key] != current
+		last[key] = current
+		mutex.Unlock()
+		if changed {
+			bus.Publish(Event{Type: TypeRepo, Repo: repo})
+		}
+	}
 }
 
 // Ends every subscription with ErrClosed and drops later events.

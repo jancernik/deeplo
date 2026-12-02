@@ -1,0 +1,72 @@
+---
+title: Dashboard
+icon: LayoutDashboard
+description: Watch deploy status, runs, and logs in the browser.
+---
+
+The dashboard is an optional web view of the same data the CLI shows. It lists the deploy status of every project and host, the run history, and each run's log, and updates live. It can also start a deploy.
+
+## Enable the dashboard
+
+The dashboard asks for a token at login. Use a random token of at least 32 characters.
+
+<Tabs items={['Native install', 'Docker install']}>
+
+<Tab value="Native install">
+
+Create the token file and print the token for your first login:
+
+```bash
+sudo install -m 640 -o root -g deeplo /dev/null /etc/deeplo/keys/dashboard_token
+openssl rand -hex 32 | sudo tee /etc/deeplo/keys/dashboard_token
+```
+
+Then open the daemon environment with `deeplo env edit`, set:
+
+```text
+DEEPLO_DASHBOARD=true
+DEEPLO_DASHBOARD_TOKEN_FILE=/etc/deeplo/keys/dashboard_token
+```
+
+and run `deeplo service restart`. The dashboard listens on port `8471`.
+
+</Tab>
+
+<Tab value="Docker install">
+
+Create the token:
+
+```bash
+openssl rand -hex 32 > secrets/dashboard_token
+```
+
+Publish the port and mount the token as a secret:
+
+```yaml
+services:
+  deeplo:
+    ports:
+      - "8470:8470"
+      - "8471:8471"
+    environment:
+      DEEPLO_DASHBOARD: "true"
+      DEEPLO_DASHBOARD_TOKEN_FILE: /run/secrets/dashboard_token
+    secrets:
+      - dashboard_token
+
+secrets:
+  dashboard_token:
+    file: ./secrets/dashboard_token
+```
+
+</Tab>
+
+</Tabs>
+
+Use `DEEPLO_DASHBOARD_PORT` to pick another port. It must differ from the webhook port, which is often exposed to the internet.
+
+## Access over HTTPS
+
+The dashboard serves plain HTTP. Outside a trusted network, put it behind a reverse proxy that terminates TLS. The proxy must pass the original `Host` header and set `X-Forwarded-Proto: https`.
+
+A login lasts 7 days. Changing the token signs everyone out after the next restart.

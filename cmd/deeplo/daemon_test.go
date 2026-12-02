@@ -269,6 +269,25 @@ func (stream *eventStream) runStatuses(t *testing.T, id, last string) []string {
 	}
 }
 
+// Waits for the first poll to clone the repo. Until then no commit is known
+// and a manual deploy is refused.
+func (daemon *daemonEnv) waitForHead(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		state, _, _ := daemon.cli(t, "deploys", "state")
+		for _, line := range strings.Split(state, "\n") {
+			if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "web" && fields[4] != "-" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no head commit in time:\n%s", state)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 type runRecord struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -314,6 +333,7 @@ func TestDaemon_EndToEnd(t *testing.T) {
 		t.Errorf("leftover pending run = %+v, want cancelled at startup", got)
 	}
 
+	daemon.waitForHead(t)
 	eventStream := daemon.subscribe(t)
 
 	stdout, stderr, code := daemon.cli(t, "deploy", "web")
@@ -413,9 +433,13 @@ func TestDaemon_Dashboard(t *testing.T) {
 	port := freePort(t)
 	daemon.set("DEEPLO_DASHBOARD=true", fmt.Sprintf("DEEPLO_DASHBOARD_PORT=%d", port), "DEEPLO_DASHBOARD_TOKEN_FILE="+tokenFile)
 	logs := daemon.start(t)
+	daemon.waitForHead(t)
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	login, err := client.PostForm(base+"/login", url.Values{"token": {token}})
 	if err != nil {
 		t.Fatalf("login: %v\n%s", err, logs.String())
@@ -424,16 +448,83 @@ func TestDaemon_Dashboard(t *testing.T) {
 	if login.StatusCode != http.StatusSeeOther || len(login.Cookies()) != 1 {
 		t.Fatalf("login: %d %v", login.StatusCode, login.Header)
 	}
-	request, _ := http.NewRequest(http.MethodGet, base+"/", nil)
-	request.AddCookie(login.Cookies()[0])
-	home, err := client.Do(request)
+	session := login.Cookies()[0]
+	send := func(method, path string, form url.Values) *http.Response {
+		t.Helper()
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		request, _ := http.NewRequest(method, base+path, body)
+		request.AddCookie(session)
+		if form != nil {
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		resp, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	home := send(http.MethodGet, "/", nil)
+	if body, _ := io.ReadAll(home.Body); home.StatusCode != http.StatusOK || !strings.Contains(string(body), `<td data-label="Project">web</td>`) {
+		t.Errorf("overview: %d\n%s", home.StatusCode, body)
+	}
+	events := bufio.NewReader(send(http.MethodGet, "/events", nil).Body)
+
+	// Deploying redirects to the run, whose log streams until it fails at SSH.
+	deploy := send(http.MethodPost, "/deploy", url.Values{"project": {"web"}, "host": {"vm-1"}})
+	runPath := deploy.Header.Get("Location")
+	if deploy.StatusCode != http.StatusSeeOther || !strings.HasPrefix(runPath, "/runs/") {
+		t.Fatalf("deploy: %d to %q\n%s", deploy.StatusCode, runPath, logs.String())
+	}
+	logStream := bufio.NewReader(send(http.MethodGet, runPath+"/log/stream", nil).Body)
+	var streamed strings.Builder
+	for !strings.Contains(streamed.String(), "event: done\ndata: failed\n") {
+		line, err := logStream.ReadString('\n')
+		if err != nil {
+			t.Fatalf("log stream ended: %v\n%s", err, streamed.String())
+		}
+		streamed.WriteString(line)
+	}
+	if !strings.Contains(streamed.String(), "SSH connection failed for vm-1") {
+		t.Errorf("log stream:\n%s", streamed.String())
+	}
+
+	// A config reload reaches open pages, and so does the new commit the
+	// restarted watcher finds on its first poll.
+	work := filepath.Join(daemon.dir, "work")
+	for _, args := range [][]string{
+		{"commit", "-q", "--allow-empty", "-m", "next"},
+		{"push", "-q", filepath.Join(daemon.dir, "repo.git"), "main"},
+	} {
+		git := exec.Command("git", args...)
+		git.Dir = work
+		git.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := git.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	configPath := filepath.Join(daemon.dir, "config.yml")
+	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(home.Body)
-	_ = home.Body.Close()
-	if home.StatusCode != http.StatusOK || !strings.Contains(string(body), "Overview") {
-		t.Errorf("home: %d\n%s", home.StatusCode, body)
+	if err := os.WriteFile(configPath, []byte(strings.Replace(string(data), "poll_interval: 1h", "poll_interval: 2h", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := daemon.cli(t, "config", "reload"); code != 0 {
+		t.Fatalf("config reload: %s", stderr)
+	}
+	seen := map[string]bool{}
+	for !seen["event: config\n"] || !seen["event: repo\n"] {
+		line, err := events.ReadString('\n')
+		if err != nil {
+			t.Fatalf("event stream ended: %v, saw %v\n%s", err, seen, logs.String())
+		}
+		seen[line] = true
 	}
 	if !strings.Contains(logs.String(), "dashboard is served over plain HTTP") {
 		t.Errorf("missing the plain HTTP warning:\n%s", logs.String())

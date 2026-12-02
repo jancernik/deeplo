@@ -3,7 +3,6 @@ package dashboard
 import (
 	"context"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,11 +13,7 @@ import (
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	server, err := New(Config{Token: testToken, Version: "1.2.3", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return server
+	return newFixture(t).server
 }
 
 func serve(t *testing.T, server *Server, method, target string, body url.Values, configure func(*http.Request)) *http.Response {
@@ -116,7 +111,7 @@ func TestLogout(t *testing.T) {
 func TestRequireSession(t *testing.T) {
 	server := newTestServer(t)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		if resp := serve(t, server, method, "/", nil, nil); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+		if resp := serve(t, server, method, "/", nil, nil); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login?next=%2F" {
 			t.Errorf("%s without a session: %d", method, resp.StatusCode)
 		}
 	}

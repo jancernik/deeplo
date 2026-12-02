@@ -1,0 +1,120 @@
+package dashboard
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"slices"
+
+	"github.com/jancernik/deeplo/internal/runlog"
+)
+
+const runsPageLimit = 100
+
+func (server *Server) overview(w http.ResponseWriter, r *http.Request) {
+	status, err := server.config.Operations.Status(r.Context())
+	if err != nil {
+		server.fail(w, r, "read deploy status", err)
+		return
+	}
+	server.render(w, r, http.StatusOK, "overview", pageData{Title: "Overview", Nav: "overview", Partial: "/?partial=1", Status: status})
+}
+
+func (server *Server) runs(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	project, host := query.Get("project"), query.Get("host")
+	runs, err := server.config.Operations.Runs(project, host, runsPageLimit)
+	if err != nil {
+		server.fail(w, r, "read runs", err)
+		return
+	}
+	status, err := server.config.Operations.Status(r.Context())
+	if err != nil {
+		server.fail(w, r, "read deploy status", err)
+		return
+	}
+	var projects, hosts []string
+	for _, target := range status.Targets {
+		projects = append(projects, target.Project)
+		hosts = append(hosts, target.Host)
+	}
+	slices.Sort(projects)
+	slices.Sort(hosts)
+
+	partial := url.Values{"partial": {"1"}}
+	for _, key := range []string{"project", "host"} {
+		if value := query.Get(key); value != "" {
+			partial.Set(key, value)
+		}
+	}
+	server.render(w, r, http.StatusOK, "runs", pageData{
+		Title: "Runs", Nav: "runs", Partial: "/runs?" + partial.Encode(),
+		Runs: runs, Project: project, Host: host, Projects: slices.Compact(projects), Hosts: slices.Compact(hosts),
+	})
+}
+
+func (server *Server) run(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	run, err := server.config.Operations.Run(id)
+	if errors.Is(err, runlog.ErrInvalidRunID) || err == nil && run == nil {
+		server.notFound(w, r)
+		return
+	}
+	if err != nil {
+		server.fail(w, r, "read run", err)
+		return
+	}
+	data := pageData{Title: "Run " + id, Nav: "runs", Partial: "/runs/" + id + "?partial=1", Run: run, Streaming: !run.Status.Terminal()}
+	if !data.Streaming && !r.URL.Query().Has("partial") {
+		data.Log, err = server.readLog(id)
+		if err != nil {
+			server.fail(w, r, "read run log", err)
+			return
+		}
+	}
+	server.render(w, r, http.StatusOK, "run", data)
+}
+
+// Returns the whole log of a finished run, or "" when none was recorded.
+func (server *Server) readLog(id string) (string, error) {
+	file, err := server.config.Operations.OpenRunLog(id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer file.Close() //nolint:errcheck
+	data, err := io.ReadAll(file)
+	return string(data), err
+}
+
+func (server *Server) deploy(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	project, host := r.PostFormValue("project"), r.PostFormValue("host")
+	if project == "" {
+		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Deploy failed", Error: "No project given."})
+		return
+	}
+	runs, err := server.config.Operations.Deploy(r.Context(), project, host)
+	if err != nil {
+		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Deploy failed", Error: err.Error()})
+		return
+	}
+	if len(runs) == 1 {
+		http.Redirect(w, r, "/runs/"+runs[0].ID, http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/runs?"+url.Values{"project": {project}}.Encode(), http.StatusSeeOther)
+}
+
+func (server *Server) notFound(w http.ResponseWriter, r *http.Request) {
+	server.render(w, r, http.StatusNotFound, "error", pageData{Title: "Not found", Error: "Page not found."})
+}
+
+func (server *Server) fail(w http.ResponseWriter, r *http.Request, action string, err error) {
+	server.config.Logger.Error("dashboard could not "+action, "err", err)
+	server.render(w, r, http.StatusInternalServerError, "error", pageData{Title: "Error", Error: "Could not " + action + ", see the daemon log."})
+}

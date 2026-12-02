@@ -8,6 +8,7 @@
     "---Guides---",
     "./guides/triggers",
     "./guides/reporting-logs",
+    "./guides/dashboard",
     "./guides/security",
     "---Configuration---",
     "./configuration/configuration-model",

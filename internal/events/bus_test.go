@@ -2,6 +2,7 @@ package events
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -117,4 +118,34 @@ func TestBus_ConcurrentUse(t *testing.T) {
 		bus.Close()
 	}()
 	waitGroup.Wait()
+}
+
+// Polls save repo state without new commits, which must not publish.
+func TestRepoObserver_PublishesOnCommitChanges(t *testing.T) {
+	bus := NewBus()
+	subscription := bus.Subscribe(8)
+	observe := bus.RepoObserver()
+
+	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a"})
+	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a"})
+	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a", LastDeployedSha: "a"})
+	observe(&state.RepoState{Repo: "infra", Branch: "dev", LastSeenSha: "a"})
+	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "b", LastDeployedSha: "a"})
+
+	var got []string
+	for range 4 {
+		event := receive(t, subscription)
+		if event.Type != TypeRepo {
+			t.Fatalf("event = %+v", event)
+		}
+		got = append(got, event.Repo.Branch+"@"+event.Repo.LastSeenSha+"/"+event.Repo.LastDeployedSha)
+	}
+	if want := "main@a/,main@a/a,dev@a/,main@b/a"; strings.Join(got, ",") != want {
+		t.Errorf("events = %s, want %s", strings.Join(got, ","), want)
+	}
+	select {
+	case event := <-subscription.Events():
+		t.Errorf("unexpected event %+v", event)
+	default:
+	}
 }

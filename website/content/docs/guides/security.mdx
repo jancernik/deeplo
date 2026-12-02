@@ -64,3 +64,7 @@ Nothing runs permanently on target hosts. The daemon connects over SSH only when
 - Keep private keys and token files readable only by the daemon.
 - Keep `DEEPLO_DATA_DIR` on a local filesystem with restricted permissions.
 - Remove stale host keys from `known_hosts` when hosts are replaced.
+
+## Dashboard
+
+The [dashboard](./dashboard.mdx) is protected by a single token and can start deploys, so treat the token like the deploy key. Serve the dashboard over HTTPS outside a trusted network.
