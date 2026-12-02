@@ -25,6 +25,21 @@ jobs:
       - name: Run unit tests
         run: gotestsum --format github-actions -- ./...
 
+  script:
+    name: Dashboard script
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Run script tests
+        run: node --test internal/dashboard/app_test.mjs
+
   integration:
     name: Integration
     runs-on: ubuntu-latest

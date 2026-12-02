@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -195,5 +196,48 @@ func TestSplitIncompleteRune(t *testing.T) {
 		if string(complete) != tc.complete || string(rest) != tc.rest {
 			t.Errorf("%q: complete=%q rest=%q", tc.data, complete, rest)
 		}
+	}
+}
+
+type floodOperations struct{ Operations }
+
+// Fills the subscription with more than the socket buffers hold.
+func (floodOperations) Subscribe(int) *events.Subscription {
+	bus := events.NewBus()
+	subscription := bus.Subscribe(256)
+	for range 256 {
+		bus.Publish(events.Event{Type: events.Type(strings.Repeat("x", 64<<10))})
+	}
+	return subscription
+}
+
+// Shutdown must also end streams blocked writing to a client that stopped
+// reading.
+func TestShutdown_EndsStreamsBlockedOnSlowReaders(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.server.config.Operations = floodOperations{fixture.server.config.Operations}
+	fixture.saveRun(t, runID, "web", state.StatusRunning)
+	fixture.writeLog(t, runID, strings.Repeat(strings.Repeat("x", 1023)+"\n", 16<<10))
+	if err := fixture.server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/events", "/runs/" + runID + "/log/stream"} {
+		conn, err := net.Dial("tcp", fixture.server.listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		request := "GET " + path + " HTTP/1.1\r\nHost: deeplo\r\nCookie: " + fixture.cookie.String() + "\r\n\r\n"
+		if _, err := io.WriteString(conn, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Let both handlers fill the socket buffers.
+	time.Sleep(300 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := fixture.server.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
 	}
 }

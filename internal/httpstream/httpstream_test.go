@@ -69,8 +69,8 @@ func (recorder *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
 	return nil
 }
 
-// CloseAll interrupts a stream's writes. A normal end must not, since the
-// trailer is written after the handler returns.
+// CloseAll interrupts a stream's writes. A normal end must not, since
+// trailers are written after the handler returns.
 func TestStart_InterruptsWritesOnlyWhenCut(t *testing.T) {
 	streams := New()
 	recorder := &deadlineRecorder{deadlines: make(chan time.Time, 4)}

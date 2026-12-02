@@ -36,7 +36,7 @@ func (streams *Streams) Start(w http.ResponseWriter, r *http.Request) (context.C
 		_ = controller.SetWriteDeadline(time.Now())
 	})
 	return ctx, controller, func() {
-		// Stop the interrupt first: a normal end still writes its trailer.
+		// Stop the interrupt first: a normal end can still write trailers.
 		stopInterrupt()
 		stopAfter()
 		cancel()

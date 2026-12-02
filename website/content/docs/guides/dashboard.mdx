@@ -34,10 +34,11 @@ and run `deeplo service restart`. The dashboard listens on port `8471`.
 
 <Tab value="Docker install">
 
-Create the token:
+Create the token file for the container user and print the token for your first login:
 
 ```bash
-openssl rand -hex 32 > secrets/dashboard_token
+sudo install -m 600 -o 1000 -g 1000 /dev/null secrets/dashboard_token
+openssl rand -hex 32 | sudo tee secrets/dashboard_token
 ```
 
 Publish the port and mount the token as a secret:
