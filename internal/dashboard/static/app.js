@@ -18,10 +18,13 @@
     }
   };
 
-  // Collapses bursts of events into one fetch per region.
+  // Collapses bursts of events into one fetch per region, 300 ms after the first.
   const schedule = (region) => {
-    clearTimeout(timers.get(region));
-    timers.set(region, setTimeout(() => refresh(region).catch(() => {}), 300));
+    if (timers.has(region)) return;
+    timers.set(region, setTimeout(() => {
+      timers.delete(region);
+      refresh(region).catch(() => {});
+    }, 300));
   };
   const refreshAll = () => regions.forEach(schedule);
 
