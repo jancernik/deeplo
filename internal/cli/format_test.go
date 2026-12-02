@@ -25,6 +25,7 @@ func TestFormatRelativeTime(t *testing.T) {
 		{"minutes", now.Add(-5 * time.Minute), "5m ago"},
 		{"hours", now.Add(-3 * time.Hour), "3h ago"},
 		{"days", now.Add(-2 * 24 * time.Hour), "2d ago"},
+		{"almost a week", now.Add(-7*24*time.Hour + time.Minute), "6d ago"},
 		{"old", now.Add(-30 * 24 * time.Hour), "2026-05-14"},
 	}
 	for _, testCase := range cases {

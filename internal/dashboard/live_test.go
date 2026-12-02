@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,13 +145,30 @@ func TestLogStream(t *testing.T) {
 	}
 }
 
+type unrecordedOperations struct{ Operations }
+
+func (unrecordedOperations) FollowRunLog(context.Context, string, io.Writer) (*state.Deployment, error) {
+	return nil, nil
+}
+
+// Log retention can remove the record while its log streams.
+func TestLogStream_RecordRemoved(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.saveRun(t, runID, "web", state.StatusRunning)
+	fixture.server.config.Operations = unrecordedOperations{fixture.server.config.Operations}
+	_, stream := fixture.stream(t, "/runs/"+runID+"/log/stream")
+	if event := stream.next(t); event != (sseEvent{"done", "unknown"}) {
+		t.Errorf("event = %+v", event)
+	}
+}
+
 // Log output arrives in arbitrary chunks, and JSON would turn half a character
 // into a replacement character.
 func TestLogEvents_KeepCharactersWhole(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	stream := &logEvents{w: recorder, controller: http.NewResponseController(recorder)}
 	text := []byte("añb€")
-	for _, chunk := range [][]byte{text[:2], text[2:5], text[5:]} {
+	for _, chunk := range [][]byte{text[:2], text[2:5], text[5:6], text[6:]} {
 		if _, err := stream.Write(chunk); err != nil {
 			t.Fatal(err)
 		}

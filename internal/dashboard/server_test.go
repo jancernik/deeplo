@@ -62,13 +62,17 @@ func TestLogin(t *testing.T) {
 	server := newTestServer(t)
 
 	resp := serve(t, server, http.MethodGet, "/login", nil, nil)
-	if body := readBody(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(body, `name="token"`) {
+	if body := readBody(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(body, `name="token"`) || strings.Contains(body, `action="/logout"`) {
 		t.Fatalf("login page: %d\n%s", resp.StatusCode, body)
 	}
 
 	resp = serve(t, server, http.MethodPost, "/login", url.Values{"token": {"wrong"}}, nil)
 	if body := readBody(t, resp); resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "Invalid token.") || len(resp.Cookies()) != 0 {
 		t.Errorf("wrong token: %d cookies=%v\n%s", resp.StatusCode, resp.Cookies(), body)
+	}
+	resp = serve(t, server, http.MethodPost, "/login", url.Values{"token": {testToken}, "pad": {strings.Repeat("x", 4096)}}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("oversized login: %d", resp.StatusCode)
 	}
 
 	resp = serve(t, server, http.MethodPost, "/login", url.Values{"token": {testToken}}, nil)
@@ -93,17 +97,23 @@ func TestLogin(t *testing.T) {
 	}
 }
 
-func TestLogin_SecureCookieBehindHTTPSProxy(t *testing.T) {
-	resp := serve(t, newTestServer(t), http.MethodPost, "/login", url.Values{"token": {testToken}},
-		func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") })
-	if !sessionFrom(t, resp).Secure {
-		t.Error("cookie not Secure behind an HTTPS proxy")
+func TestSecureCookiesBehindHTTPSProxy(t *testing.T) {
+	server := newTestServer(t)
+	for _, proto := range []string{"https", "HTTPS"} {
+		behindProxy := func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", proto) }
+		for _, target := range []string{"/login", "/logout"} {
+			resp := serve(t, server, http.MethodPost, target, url.Values{"token": {testToken}}, behindProxy)
+			if !sessionFrom(t, resp).Secure {
+				t.Errorf("%s with X-Forwarded-Proto %s: cookie not Secure", target, proto)
+			}
+		}
 	}
 }
 
 func TestLogout(t *testing.T) {
 	resp := serve(t, newTestServer(t), http.MethodPost, "/logout", nil, nil)
-	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" || sessionFrom(t, resp).MaxAge >= 0 {
+	cookie := sessionFrom(t, resp)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" || cookie.MaxAge >= 0 || cookie.Secure {
 		t.Errorf("logout: %d %v", resp.StatusCode, resp.Header["Set-Cookie"])
 	}
 }
@@ -156,13 +166,17 @@ func TestSecurityHeadersAndStatic(t *testing.T) {
 	}
 }
 
+// Shutdown ends open event streams instead of waiting for them.
 func TestStartAndShutdown(t *testing.T) {
-	server := newTestServer(t)
+	fixture := newFixture(t)
+	server := fixture.server
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
 	address := "http://" + server.listener.Addr().String()
-	resp, err := http.Get(address + "/login")
+	// A pooling client may dial a spare connection, which Shutdown waits on.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get(address + "/login")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +184,15 @@ func TestStartAndShutdown(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("login page over the network: %d", resp.StatusCode)
 	}
+	request, _ := http.NewRequest(http.MethodGet, address+"/events", nil)
+	request.AddCookie(fixture.cookie)
+	stream, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close() //nolint:errcheck
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatal(err)

@@ -531,7 +531,25 @@ func TestDaemon_Dashboard(t *testing.T) {
 	}
 }
 
-// A weak token stops the daemon before it serves anything.
+func TestDaemon_DashboardBehindHTTPS(t *testing.T) {
+	daemon := newDaemonEnv(t)
+	tokenFile := filepath.Join(daemon.dir, "dashboard_token")
+	if err := os.WriteFile(tokenFile, []byte(strings.Repeat("a1", 16)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	daemon.set("DEEPLO_DASHBOARD=true", fmt.Sprintf("DEEPLO_DASHBOARD_PORT=%d", freePort(t)), "DEEPLO_DASHBOARD_TOKEN_FILE="+tokenFile, "DEEPLO_PUBLIC_URL=https://deeplo.example.com")
+	logs := daemon.start(t)
+	// The webhook listener starts after the dashboard.
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "msg=listening") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if output := logs.String(); !strings.Contains(output, "msg=listening") || strings.Contains(output, "plain HTTP") {
+		t.Errorf("expected no plain HTTP warning:\n%s", output)
+	}
+}
+
+// A weak token stops the daemon before it polls or serves anything.
 func TestDaemon_DashboardRejectsShortToken(t *testing.T) {
 	daemon := newDaemonEnv(t)
 	tokenFile := filepath.Join(daemon.dir, "dashboard_token")
@@ -547,5 +565,8 @@ func TestDaemon_DashboardRejectsShortToken(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "is shorter than 32 characters. Generate one with:\n  openssl rand -hex 32 > "+tokenFile) {
 		t.Errorf("err=%v output:\n%s", err, output)
+	}
+	if strings.Contains(string(output), "started polling") {
+		t.Errorf("polled before checking the token:\n%s", output)
 	}
 }

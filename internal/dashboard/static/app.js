@@ -3,9 +3,14 @@
 (() => {
   const regions = [...document.querySelectorAll("[data-live]")];
   const timers = new Map();
+  const inFlight = new Map();
 
+  // Aborts the previous refresh so a stale response never lands last.
   const refresh = async (region) => {
-    const response = await fetch(region.dataset.partial);
+    inFlight.get(region)?.abort();
+    const controller = new AbortController();
+    inFlight.set(region, controller);
+    const response = await fetch(region.dataset.partial, { signal: controller.signal });
     if (response.status === 401) {
       location.reload();
     } else if (response.ok) {

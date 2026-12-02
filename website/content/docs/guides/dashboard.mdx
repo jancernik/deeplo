@@ -67,6 +67,6 @@ Use `DEEPLO_DASHBOARD_PORT` to pick another port. It must differ from the webhoo
 
 ## Access over HTTPS
 
-The dashboard serves plain HTTP. Outside a trusted network, put it behind a reverse proxy that terminates TLS. The proxy must pass the original `Host` header and set `X-Forwarded-Proto: https`.
+The dashboard serves plain HTTP. Outside a trusted network, put it behind a reverse proxy that terminates TLS. The proxy must serve it at the root of a host name, pass the original `Host` header, and set `X-Forwarded-Proto: https`.
 
 A login lasts 7 days. Changing the token signs everyone out after the next restart.

@@ -130,6 +130,7 @@ func TestRepoObserver_PublishesOnCommitChanges(t *testing.T) {
 	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a"})
 	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a", LastDeployedSha: "a"})
 	observe(&state.RepoState{Repo: "infra", Branch: "dev", LastSeenSha: "a"})
+	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "a", LastDeployedSha: "a"})
 	observe(&state.RepoState{Repo: "infra", Branch: "main", LastSeenSha: "b", LastDeployedSha: "a"})
 
 	var got []string

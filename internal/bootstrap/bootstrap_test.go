@@ -1114,6 +1114,9 @@ func TestValidate_Dashboard(t *testing.T) {
 		{"port out of range", func(env *bootstrap.Config) {
 			env.Dashboard, env.DashboardPort = true, 70000
 		}, "DEEPLO_DASHBOARD_PORT: must be 1–65535, got 70000"},
+		{"port zero", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardPort = true, 0
+		}, "DEEPLO_DASHBOARD_PORT: must be 1–65535, got 0"},
 		{"port shared with http", func(env *bootstrap.Config) {
 			env.Dashboard, env.DashboardPort = true, 8470
 		}, "DEEPLO_DASHBOARD_PORT: must differ from DEEPLO_HTTP_PORT"},

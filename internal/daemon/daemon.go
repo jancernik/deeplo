@@ -145,6 +145,12 @@ func (app *App) Run(ctx context.Context) error {
 		return fmt.Errorf("build reporter: %w", err)
 	}
 	providers.WarnAmbiguousReporting(app.env, configResult.Config, app.logger)
+	var dashboardToken string
+	if app.env.Dashboard {
+		if dashboardToken, err = dashboard.ReadToken(app.env.DashboardTokenFile); err != nil {
+			return err
+		}
+	}
 
 	getConfig := func() *config.Config { return app.config.Load() }
 
@@ -276,7 +282,7 @@ func (app *App) Run(ctx context.Context) error {
 		return fmt.Errorf("admin server: %w", err)
 	}
 	if app.env.Dashboard {
-		if err := app.startDashboard(operations); err != nil {
+		if err := app.startDashboard(operations, dashboardToken); err != nil {
 			return err
 		}
 	}
@@ -340,12 +346,8 @@ func (app *App) Run(ctx context.Context) error {
 	return nil
 }
 
-func (app *App) startDashboard(operations dashboard.Operations) error {
-	token, err := dashboard.ReadToken(app.env.DashboardTokenFile)
-	if err != nil {
-		return err
-	}
-	app.dashboard, err = dashboard.New(dashboard.Config{
+func (app *App) startDashboard(operations dashboard.Operations, token string) error {
+	server, err := dashboard.New(dashboard.Config{
 		Port:       app.env.DashboardPort,
 		Token:      token,
 		Version:    build.Version,
@@ -355,9 +357,10 @@ func (app *App) startDashboard(operations dashboard.Operations) error {
 	if err != nil {
 		return err
 	}
-	if err := app.dashboard.Start(); err != nil {
+	if err := server.Start(); err != nil {
 		return fmt.Errorf("dashboard: %w", err)
 	}
+	app.dashboard = server
 	if !strings.HasPrefix(app.env.PublicURL, "https://") {
 		app.logger.Warn("dashboard is served over plain HTTP, put it behind HTTPS outside a trusted network")
 	}

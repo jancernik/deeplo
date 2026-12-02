@@ -59,7 +59,6 @@ func (sessions *sessions) issue() *http.Cookie {
 		Name:     sessionCookie,
 		Value:    payload + "." + sessions.sign(payload),
 		Path:     "/",
-		Expires:  expires,
 		MaxAge:   int(sessionTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -88,5 +87,5 @@ func (sessions *sessions) sign(payload string) string {
 // Proxies terminating TLS report it in X-Forwarded-Proto. Trusting it can only
 // add the Secure flag, which is harmless when wrong.
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
