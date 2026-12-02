@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
@@ -185,7 +186,7 @@ func (server *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 // Accepts only a local path, so the login form cannot redirect off the site.
 func safeNext(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n") {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsRune(next, '\\') || strings.ContainsFunc(next, unicode.IsControl) {
 		return "/"
 	}
 	return next
@@ -214,12 +215,13 @@ type pageData struct {
 	Streaming bool
 }
 
-// Renders the page, or only its live region when the request asks for it.
+// Renders the page, or only its live region when the request asks for it and
+// the page has one.
 func (server *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
 	data.Version = server.config.Version
 	data.SignedIn = server.sessions.valid(r)
 	entry := "base"
-	if r.URL.Query().Has("partial") {
+	if r.URL.Query().Has("partial") && server.templates[name].Lookup("live") != nil {
 		entry = "live"
 	}
 	var body bytes.Buffer
@@ -239,14 +241,13 @@ func securityHeaders(next http.Handler) http.Handler {
 		header.Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		header.Set("X-Content-Type-Options", "nosniff")
 		header.Set("Referrer-Policy", "same-origin")
-		if !strings.HasPrefix(r.URL.Path, "/static/") {
-			header.Set("Cache-Control", "no-store")
-		}
+		header.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
 }
 
-// Static URLs carry the version, so they can be cached.
+// Static URLs carry the version, so they can be cached. Replaces the no-store
+// set by securityHeaders.
 func cacheFor(maxAge time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())))

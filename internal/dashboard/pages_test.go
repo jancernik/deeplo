@@ -1,12 +1,17 @@
 package dashboard
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
@@ -39,6 +44,12 @@ func TestOverview(t *testing.T) {
 	if strings.Contains(body, "disabled") || strings.Contains(body, "banner") {
 		t.Error("deploys shown as paused")
 	}
+
+	// The newest active run is the last run.
+	fixture.saveRun(t, "1700000001-bbbbbbbb", "web", state.StatusRunning)
+	fixture.saveRun(t, "1700000002-cccccccc", "web", state.StatusPending)
+	_, body = fixture.get(t, "/")
+	mustContain(t, body, `<a href="/runs/1700000002-cccccccc">`, `<span class="badge badge-deploying">deploying</span>`)
 
 	_, partial := fixture.get(t, "/?partial=1")
 	if strings.Contains(partial, "<html") || !strings.Contains(partial, "<table>") {
@@ -88,6 +99,45 @@ func TestRuns(t *testing.T) {
 	}
 }
 
+func TestRuns_ShowsNewest100(t *testing.T) {
+	fixture := newFixture(t)
+	for i := range 101 {
+		fixture.saveRun(t, fmt.Sprintf("%d-bbbbbbbb", 1700000100+i), "web", state.StatusSuccess)
+	}
+	_, body := fixture.get(t, "/runs")
+	if got := strings.Count(body, `<a href="/runs/1`); got != 100 || strings.Contains(body, "1700000100-bbbbbbbb") {
+		t.Errorf("%d runs shown, oldest included: %t", got, strings.Contains(body, "1700000100-bbbbbbbb"))
+	}
+}
+
+func TestRuns_FilterOptions(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.config.Projects[0].Targets = []string{"vm-2", "vm-1"}
+	fixture.config.Projects = append(fixture.config.Projects, config.Project{Name: "api", Repo: "infra", RepoSubdir: "api", Targets: []string{"vm-1"}})
+	_, body := fixture.get(t, "/runs")
+	mustContain(t, body,
+		`<option value="">All projects</option><option>api</option><option>web</option></select>`,
+		`<option value="">All hosts</option><option>vm-1</option><option>vm-2</option></select>`,
+	)
+}
+
+type failingOperations struct{ Operations }
+
+func (failingOperations) Status(context.Context) (*service.Status, error) {
+	return nil, errors.New("disk failure")
+}
+
+func TestPages_StatusError(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.server.config.Operations = failingOperations{fixture.server.config.Operations}
+	for _, target := range []string{"/", "/runs"} {
+		resp, body := fixture.get(t, target)
+		if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "Could not read deploy status, see the daemon log.") || strings.Contains(body, "disk failure") {
+			t.Errorf("%s: %d\n%s", target, resp.StatusCode, body)
+		}
+	}
+}
+
 func TestRunPage(t *testing.T) {
 	fixture := newFixture(t)
 	fixture.saveRun(t, runID, "web", state.StatusSuccess)
@@ -106,9 +156,16 @@ func TestRunPage(t *testing.T) {
 	_, body = fixture.get(t, "/runs/1700000002-cccccccc")
 	mustContain(t, body, "No log recorded.")
 
-	for _, id := range []string{"1700000009-ffffffff", "not-an-id"} {
-		if resp, body := fixture.get(t, "/runs/"+id); resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "Page not found.") {
-			t.Errorf("%s: %d", id, resp.StatusCode)
+	local := time.Date(2026, 1, 2, 21, 30, 0, 0, time.FixedZone("UTC-3", -3*60*60))
+	if err := fixture.store.SaveDeployment(&state.Deployment{ID: "1700000003-dddddddd", Project: "web", Host: "vm-1", Status: state.StatusSuccess, QueuedAt: local, StartedAt: local, CompletedAt: &local}); err != nil {
+		t.Fatal(err)
+	}
+	_, body = fixture.get(t, "/runs/1700000003-dddddddd")
+	mustContain(t, body, "<dd>2026-01-03 00:30:00 UTC</dd>")
+
+	for _, target := range []string{"/runs/1700000009-ffffffff", "/runs/not-an-id", "/runs/1700000009-ffffffff?partial=1"} {
+		if resp, body := fixture.get(t, target); resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "Page not found.") {
+			t.Errorf("%s: %d", target, resp.StatusCode)
 		}
 	}
 }
@@ -135,12 +192,14 @@ func TestDeploy(t *testing.T) {
 		t.Errorf("deploy to every host redirects to %q", resp.Header.Get("Location"))
 	}
 
-	resp, body := fixture.postDeploy(t, url.Values{})
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "No project given.") {
-		t.Errorf("missing project: %d", resp.StatusCode)
+	for _, form := range []url.Values{{}, {"project": {"web"}, "pad": {strings.Repeat("x", 4096)}}} {
+		resp, body := fixture.postDeploy(t, form)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "No project given.") {
+			t.Errorf("missing project or oversized form: %d", resp.StatusCode)
+		}
 	}
 	fixture.config.Projects[0].DeploySubdir = ".."
-	resp, body = fixture.postDeploy(t, url.Values{"project": {"web"}})
+	resp, body := fixture.postDeploy(t, url.Values{"project": {"web"}})
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "deploys are paused") || !strings.Contains(body, `action="/logout"`) {
 		t.Errorf("paused deploy: %d\n%s", resp.StatusCode, body)
 	}
@@ -167,7 +226,8 @@ func TestLiveRequestsWithoutSessionGet401(t *testing.T) {
 }
 
 func TestLoginReturnsToRequestedPage(t *testing.T) {
-	server := newTestServer(t)
+	fixture := newFixture(t)
+	server := fixture.server
 	body := readBody(t, serve(t, server, http.MethodGet, "/login?next=/runs/"+runID, nil, nil))
 	mustContain(t, body, `name="next" value="/runs/`+runID+`"`)
 
@@ -178,10 +238,16 @@ func TestLoginReturnsToRequestedPage(t *testing.T) {
 		"https://evil.example":   "/",
 		"/\\evil.example":        "/",
 		"/ok\r\nSet-Cookie: x=y": "/",
+		// Browsers drop the tab, which leaves //evil.example.
+		"/\t/evil.example": "/",
 	} {
 		resp := serve(t, server, http.MethodPost, "/login", url.Values{"token": {testToken}, "next": {next}}, nil)
 		if got := resp.Header.Get("Location"); got != want {
 			t.Errorf("next %q redirects to %q, want %q", next, got, want)
+		}
+		resp = serve(t, server, http.MethodGet, "/login?"+url.Values{"next": {next}}.Encode(), nil, withCookie(fixture.cookie))
+		if got := resp.Header.Get("Location"); got != want {
+			t.Errorf("signed in, next %q redirects to %q, want %q", next, got, want)
 		}
 	}
 }
