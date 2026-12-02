@@ -15,7 +15,6 @@ import (
 
 const (
 	sessionCookie  = "deeplo_session"
-	sessionTTL     = 7 * 24 * time.Hour
 	minTokenLength = 32
 )
 
@@ -37,13 +36,14 @@ func ReadToken(path string) (string, error) {
 type sessions struct {
 	tokenHash [sha256.Size]byte
 	key       []byte
+	ttl       time.Duration
 	now       func() time.Time
 }
 
-func newSessions(token string) *sessions {
+func newSessions(token string, ttl time.Duration) *sessions {
 	mac := hmac.New(sha256.New, []byte(token))
 	mac.Write([]byte("deeplo dashboard session"))
-	return &sessions{tokenHash: sha256.Sum256([]byte(token)), key: mac.Sum(nil), now: time.Now}
+	return &sessions{tokenHash: sha256.Sum256([]byte(token)), key: mac.Sum(nil), ttl: ttl, now: time.Now}
 }
 
 // Compares hashes so the time taken does not depend on the candidate.
@@ -53,13 +53,13 @@ func (sessions *sessions) tokenMatches(candidate string) bool {
 }
 
 func (sessions *sessions) issue() *http.Cookie {
-	expires := sessions.now().Add(sessionTTL)
+	expires := sessions.now().Add(sessions.ttl)
 	payload := strconv.FormatInt(expires.Unix(), 10)
 	return &http.Cookie{
 		Name:     sessionCookie,
 		Value:    payload + "." + sessions.sign(payload),
 		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()),
+		MaxAge:   int(sessions.ttl.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	}

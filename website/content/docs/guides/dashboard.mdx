@@ -70,4 +70,8 @@ Use `DEEPLO_DASHBOARD_PORT` to pick another port. It must differ from the webhoo
 
 The dashboard serves plain HTTP. Outside a trusted network, put it behind a reverse proxy that terminates TLS. The proxy must serve it at the root of a host name, pass the original `Host` header, and set `X-Forwarded-Proto: https`.
 
-A login lasts 7 days. Changing the token signs everyone out after the next restart.
+A login lasts 30 days. Set `DEEPLO_DASHBOARD_SESSION_DAYS` to change it, up to 400. Changing the token signs everyone out after the next restart.
+
+## Link deploys to the dashboard
+
+Set `DEEPLO_DASHBOARD_URL` to the dashboard's public URL, for example `https://dashboard.example.com`. GitHub **Details** links then open the run in the dashboard. See [Reporting & logs](./reporting-logs.mdx).

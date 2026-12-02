@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -350,6 +351,7 @@ func (app *App) startDashboard(operations dashboard.Operations, token string) er
 	server, err := dashboard.New(dashboard.Config{
 		Port:       app.env.DashboardPort,
 		Token:      token,
+		SessionTTL: app.env.DashboardSessionTTL(),
 		Version:    build.Version,
 		Operations: operations,
 		Logger:     app.logger.With("component", "dashboard"),
@@ -361,7 +363,7 @@ func (app *App) startDashboard(operations dashboard.Operations, token string) er
 		return fmt.Errorf("dashboard: %w", err)
 	}
 	app.dashboard = server
-	if !strings.HasPrefix(app.env.PublicURL, "https://") {
+	if !strings.HasPrefix(cmp.Or(app.env.DashboardURL, app.env.PublicURL), "https://") {
 		app.logger.Warn("dashboard is served over plain HTTP, put it behind HTTPS outside a trusted network")
 	}
 	return nil

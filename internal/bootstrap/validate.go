@@ -43,6 +43,10 @@ func (env *Config) Validate() []ValidationError {
 		} else if env.LogServerEnabled() && env.DashboardPort == env.LogServerListenPort() {
 			add("DEEPLO_DASHBOARD_PORT", "must differ from DEEPLO_LOG_SERVER_PORT")
 		}
+		// Browsers cap cookie lifetimes at 400 days.
+		if env.DashboardSessionDays < 1 || env.DashboardSessionDays > 400 {
+			add("DEEPLO_DASHBOARD_SESSION_DAYS", "must be 1–400, got %d", env.DashboardSessionDays)
+		}
 	}
 	if env.UnixSocket != "" && !strings.HasSuffix(env.UnixSocket, ".sock") {
 		add("DEEPLO_UNIX_SOCKET", "must be a Unix socket path ending in .sock")

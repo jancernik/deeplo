@@ -23,6 +23,8 @@
 // DEEPLO_DASHBOARD                      serve the web dashboard (true/false)       default: false
 // DEEPLO_DASHBOARD_PORT                 port for the web dashboard                 default: 8471
 // DEEPLO_DASHBOARD_TOKEN_FILE           dashboard login token file                 required with DEEPLO_DASHBOARD
+// DEEPLO_DASHBOARD_URL                  public dashboard URL (run links)           optional
+// DEEPLO_DASHBOARD_SESSION_DAYS         dashboard login length in days (1–400)     default: 30
 
 // DEEPLO_MAX_WORKERS                    max concurrent deploys; 0 = NumCPU         default: 0
 // DEEPLO_MAX_HOST_CONCURRENCY           max concurrent deploys per host            default: 1
@@ -90,9 +92,11 @@ type Config struct {
 	LogServer     bool
 	LogServerPort int
 
-	Dashboard          bool
-	DashboardPort      int
-	DashboardTokenFile string
+	Dashboard            bool
+	DashboardPort        int
+	DashboardTokenFile   string
+	DashboardURL         string
+	DashboardSessionDays int
 
 	MaxWorkers         int
 	MaxHostConcurrency int
@@ -120,6 +124,22 @@ func (env *Config) LogServerListenPort() int {
 		return env.LogServerPort
 	}
 	return env.HTTPPort
+}
+
+func (env *Config) DashboardSessionTTL() time.Duration {
+	return time.Duration(env.DashboardSessionDays) * 24 * time.Hour
+}
+
+// Returns the link reported for a run: its dashboard page when the dashboard
+// has a public URL, otherwise its log.
+func (env *Config) RunURL(id string) string {
+	switch {
+	case env.Dashboard && env.DashboardURL != "":
+		return env.DashboardURL + "/runs/" + id
+	case env.PublicURL != "":
+		return env.PublicURL + "/runs/" + id + "/logs"
+	}
+	return ""
 }
 
 func UnixSocketPath() string {
@@ -215,9 +235,11 @@ func LoadEnvFrom(getenv func(string) string) *Config {
 		LogServer:     envBool("DEEPLO_LOG_SERVER"),
 		LogServerPort: envInt("DEEPLO_LOG_SERVER_PORT", DefaultHTTPPort),
 
-		Dashboard:          envBool("DEEPLO_DASHBOARD"),
-		DashboardPort:      envInt("DEEPLO_DASHBOARD_PORT", DefaultDashboardPort),
-		DashboardTokenFile: envString("DEEPLO_DASHBOARD_TOKEN_FILE", ""),
+		Dashboard:            envBool("DEEPLO_DASHBOARD"),
+		DashboardPort:        envInt("DEEPLO_DASHBOARD_PORT", DefaultDashboardPort),
+		DashboardTokenFile:   envString("DEEPLO_DASHBOARD_TOKEN_FILE", ""),
+		DashboardURL:         envString("DEEPLO_DASHBOARD_URL", ""),
+		DashboardSessionDays: envInt("DEEPLO_DASHBOARD_SESSION_DAYS", 30),
 
 		MaxWorkers:         envInt("DEEPLO_MAX_WORKERS", 0),
 		MaxHostConcurrency: envInt("DEEPLO_MAX_HOST_CONCURRENCY", 1),

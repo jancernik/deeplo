@@ -80,7 +80,7 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("login: %d to %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	cookie := sessionFrom(t, resp)
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Secure {
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Secure || cookie.MaxAge != int(testTTL.Seconds()) {
 		t.Errorf("cookie over plain HTTP = %+v", cookie)
 	}
 
