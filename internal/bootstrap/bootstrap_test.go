@@ -1086,17 +1086,39 @@ func TestResolve_Git_UnsafeDeploySubdirKeepsCache(t *testing.T) {
 
 func TestLoadEnv_Dashboard(t *testing.T) {
 	env := bootstrap.LoadEnvFrom(func(string) string { return "" })
-	if env.Dashboard || env.DashboardPort != 8471 || env.DashboardTokenFile != "" {
-		t.Errorf("defaults = %v %d %q", env.Dashboard, env.DashboardPort, env.DashboardTokenFile)
+	if env.Dashboard || env.DashboardPort != 8471 || env.DashboardTokenFile != "" || env.DashboardURL != "" || env.DashboardSessionDays != 30 {
+		t.Errorf("defaults = %v %d %q %q %d", env.Dashboard, env.DashboardPort, env.DashboardTokenFile, env.DashboardURL, env.DashboardSessionDays)
 	}
 	values := map[string]string{
-		"DEEPLO_DASHBOARD":            "true",
-		"DEEPLO_DASHBOARD_PORT":       "9200",
-		"DEEPLO_DASHBOARD_TOKEN_FILE": "/etc/deeplo/keys/dashboard_token",
+		"DEEPLO_DASHBOARD":              "true",
+		"DEEPLO_DASHBOARD_PORT":         "9200",
+		"DEEPLO_DASHBOARD_TOKEN_FILE":   "/etc/deeplo/keys/dashboard_token",
+		"DEEPLO_DASHBOARD_URL":          "https://dashboard.example.com",
+		"DEEPLO_DASHBOARD_SESSION_DAYS": "365",
 	}
 	env = bootstrap.LoadEnvFrom(func(key string) string { return values[key] })
-	if !env.Dashboard || env.DashboardPort != 9200 || env.DashboardTokenFile != "/etc/deeplo/keys/dashboard_token" {
-		t.Errorf("loaded = %v %d %q", env.Dashboard, env.DashboardPort, env.DashboardTokenFile)
+	if !env.Dashboard || env.DashboardPort != 9200 || env.DashboardTokenFile != "/etc/deeplo/keys/dashboard_token" ||
+		env.DashboardURL != "https://dashboard.example.com" || env.DashboardSessionTTL() != 365*24*time.Hour {
+		t.Errorf("loaded = %v %d %q %q %v", env.Dashboard, env.DashboardPort, env.DashboardTokenFile, env.DashboardURL, env.DashboardSessionTTL())
+	}
+}
+
+func TestRunURL(t *testing.T) {
+	const id = "1700000000-aaaaaaaa"
+	cases := []struct {
+		name string
+		env  bootstrap.Config
+		want string
+	}{
+		{"no public URL", bootstrap.Config{}, ""},
+		{"log", bootstrap.Config{PublicURL: "https://deeplo.example.com"}, "https://deeplo.example.com/runs/" + id + "/logs"},
+		{"dashboard", bootstrap.Config{PublicURL: "https://deeplo.example.com", Dashboard: true, DashboardURL: "https://dashboard.example.com"}, "https://dashboard.example.com/runs/" + id},
+		{"dashboard disabled", bootstrap.Config{PublicURL: "https://deeplo.example.com", DashboardURL: "https://dashboard.example.com"}, "https://deeplo.example.com/runs/" + id + "/logs"},
+	}
+	for _, tc := range cases {
+		if got := tc.env.RunURL(id); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -1106,7 +1128,7 @@ func TestValidate_Dashboard(t *testing.T) {
 		apply func(*bootstrap.Config)
 		want  string
 	}{
-		{"disabled ignores dashboard settings", func(env *bootstrap.Config) { env.DashboardPort = 0 }, ""},
+		{"disabled ignores dashboard settings", func(env *bootstrap.Config) { env.DashboardPort, env.DashboardSessionDays = 0, 0 }, ""},
 		{"enabled and valid", func(env *bootstrap.Config) { env.Dashboard = true }, ""},
 		{"token file required", func(env *bootstrap.Config) {
 			env.Dashboard, env.DashboardTokenFile = true, ""
@@ -1126,19 +1148,29 @@ func TestValidate_Dashboard(t *testing.T) {
 		{"log server off may use the port", func(env *bootstrap.Config) {
 			env.Dashboard, env.LogServerPort = true, 8471
 		}, ""},
+		{"session days below one", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardSessionDays = true, 0
+		}, "DEEPLO_DASHBOARD_SESSION_DAYS: must be 1–400, got 0"},
+		{"session days at the cookie limit", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardSessionDays = true, 400
+		}, ""},
+		{"session days past the cookie limit", func(env *bootstrap.Config) {
+			env.Dashboard, env.DashboardSessionDays = true, 401
+		}, "DEEPLO_DASHBOARD_SESSION_DAYS: must be 1–400, got 401"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := &bootstrap.Config{
-				Source:             bootstrap.SourceLocal,
-				DataPath:           "/var/lib/deeplo",
-				SSHPrivateKeyFile:  "/run/secrets/deploy_key",
-				SSHPort:            22,
-				SSHHostKeyPolicy:   "accept-new",
-				HTTPPort:           8470,
-				LogServerPort:      8470,
-				DashboardPort:      8471,
-				DashboardTokenFile: "/etc/deeplo/keys/dashboard_token",
+				Source:               bootstrap.SourceLocal,
+				DataPath:             "/var/lib/deeplo",
+				SSHPrivateKeyFile:    "/run/secrets/deploy_key",
+				SSHPort:              22,
+				SSHHostKeyPolicy:     "accept-new",
+				HTTPPort:             8470,
+				LogServerPort:        8470,
+				DashboardPort:        8471,
+				DashboardTokenFile:   "/etc/deeplo/keys/dashboard_token",
+				DashboardSessionDays: 30,
 			}
 			tc.apply(env)
 			var got []string

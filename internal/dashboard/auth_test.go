@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const testToken = "0123456789abcdef0123456789abcdef"
+const (
+	testToken = "0123456789abcdef0123456789abcdef"
+	testTTL   = 30 * 24 * time.Hour
+)
 
 func TestReadToken(t *testing.T) {
 	dir := t.TempDir()
@@ -33,7 +36,7 @@ func TestReadToken(t *testing.T) {
 }
 
 func TestSessions_TokenMatches(t *testing.T) {
-	sessions := newSessions(testToken)
+	sessions := newSessions(testToken, testTTL)
 	for candidate, want := range map[string]bool{
 		testToken:       true,
 		testToken + "x": false,
@@ -56,10 +59,10 @@ func requestWith(cookie *http.Cookie) *http.Request {
 
 func TestSessions_Cookie(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	sessions := newSessions(testToken)
+	sessions := newSessions(testToken, testTTL)
 	sessions.now = func() time.Time { return now }
 	cookie := sessions.issue()
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.MaxAge != int(sessionTTL.Seconds()) {
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.MaxAge != int(testTTL.Seconds()) {
 		t.Errorf("cookie = %+v", cookie)
 	}
 	if !sessions.valid(requestWith(cookie)) {
@@ -81,15 +84,19 @@ func TestSessions_Cookie(t *testing.T) {
 		t.Error("missing cookie accepted")
 	}
 
-	now = now.Add(sessionTTL)
+	now = now.Add(testTTL - time.Second)
+	if !sessions.valid(requestWith(cookie)) {
+		t.Fatal("session rejected before it expired")
+	}
+	now = now.Add(time.Second)
 	if sessions.valid(requestWith(cookie)) {
 		t.Error("expired session accepted")
 	}
 }
 
 func TestSessions_NewTokenEndsSessions(t *testing.T) {
-	cookie := newSessions(testToken).issue()
-	if newSessions(strings.Repeat("z", 32)).valid(requestWith(cookie)) {
+	cookie := newSessions(testToken, testTTL).issue()
+	if newSessions(strings.Repeat("z", 32), testTTL).valid(requestWith(cookie)) {
 		t.Error("a session outlived a token change")
 	}
 }

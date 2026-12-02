@@ -73,10 +73,7 @@ func DeployTarget(
 	runLog.Println("Started:  " + startedAt.Format(time.RFC3339))
 	runLog.Println("")
 
-	var logURL string
-	if env.PublicURL != "" {
-		logURL = env.PublicURL + "/runs/" + deployID + "/logs"
-	}
+	logURL := env.RunURL(deployID)
 
 	reporterInfo := reporter.DeployInfo{
 		RepoURL:     repo.URL,

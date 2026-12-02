@@ -86,6 +86,8 @@ Logs share the main HTTP listener by default. Set `DEEPLO_LOG_SERVER_PORT` to a 
 The log endpoint serves plain text and has no auth. Keep it private or behind proxy auth.
 </Callout>
 
+With the [dashboard](./dashboard.mdx) enabled, set `DEEPLO_DASHBOARD_URL` instead. **Details** links then open the run in the dashboard, behind its login.
+
 ## Environment names
 
 By default, the GitHub environment name is the project name. Use `DEEPLO_GITHUB_ENVIRONMENT` to add a prefix and `DEEPLO_GITHUB_ENVIRONMENT_HOST=true` to include the host name.

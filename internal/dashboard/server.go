@@ -45,6 +45,7 @@ type Operations interface {
 type Config struct {
 	Port       int
 	Token      string
+	SessionTTL time.Duration
 	Version    string
 	Operations Operations
 	Logger     *slog.Logger
@@ -75,7 +76,7 @@ var templateFuncs = template.FuncMap{
 func New(config Config) (*Server, error) {
 	server := &Server{
 		config:    config,
-		sessions:  newSessions(config.Token),
+		sessions:  newSessions(config.Token, config.SessionTTL),
 		templates: make(map[string]*template.Template),
 		streams:   httpstream.New(),
 	}

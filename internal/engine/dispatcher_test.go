@@ -365,6 +365,34 @@ func TestDispatch_RunningRunIsNotJoined(t *testing.T) {
 	}
 }
 
+type urlRecorder struct {
+	reporter.Reporter
+	urls chan string
+}
+
+func (recorder urlRecorder) DeployStarted(_ context.Context, _ reporter.DeployInfo, url string) string {
+	recorder.urls <- url
+	return ""
+}
+
+func TestDispatch_ReportsRunURL(t *testing.T) {
+	fixture := newDispatchFixture(t)
+	fixture.env.Dashboard, fixture.env.DashboardURL = true, "https://dashboard.example.com"
+	urls := make(chan string, 1)
+	dispatcher := engine.NewDispatcher(fixture.config.Load, fixture.env, fixture.runner, fixture.dialer,
+		fixture.store, urlRecorder{Reporter: reporter.Noop(), urls: urls}, nil, quietLogger())
+
+	run := onlyRun(t, dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
+	select {
+	case url := <-urls:
+		if url != "https://dashboard.example.com/runs/"+run.ID {
+			t.Errorf("url = %q", url)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not start")
+	}
+}
+
 // A target removed from config while queued is skipped, not deployed.
 func TestDispatch_TargetRemovedWhileQueuedIsSkipped(t *testing.T) {
 	fixture := newDispatchFixture(t)

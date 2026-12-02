@@ -70,7 +70,7 @@ func newFixture(t *testing.T) *fixture {
 		DeployCtx: context.Background(),
 		Logger:    logger,
 	})
-	server, err := New(Config{Token: testToken, Version: "1.2.3", Operations: operations, Logger: logger})
+	server, err := New(Config{Token: testToken, SessionTTL: testTTL, Version: "1.2.3", Operations: operations, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
