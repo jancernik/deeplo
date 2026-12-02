@@ -33,7 +33,7 @@ RUN /usr/local/bin/deeplo completion bash > /etc/bash/deeplo.sh
 
 USER deeplo
 
-EXPOSE 8470
+EXPOSE 8470 8471
 
 ENTRYPOINT ["/usr/local/bin/deeplo"]
 CMD ["daemon"]

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/build"
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/dashboard"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/logger"
@@ -46,6 +48,7 @@ type App struct {
 	watcher       *managedWatcher
 	reloader      *configReloader
 	adminServer   *api.Server
+	dashboard     *dashboard.Server
 	logServer     *http.Server
 	deployHandler func(context.Context, planner.RepoEvent)
 	reconcileLoop *reconcileLoop
@@ -267,6 +270,11 @@ func (app *App) Run(ctx context.Context) error {
 	if err := app.adminServer.Start(); err != nil {
 		return fmt.Errorf("admin server: %w", err)
 	}
+	if app.env.Dashboard {
+		if err := app.startDashboard(); err != nil {
+			return err
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -327,6 +335,29 @@ func (app *App) Run(ctx context.Context) error {
 	return nil
 }
 
+func (app *App) startDashboard() error {
+	token, err := dashboard.ReadToken(app.env.DashboardTokenFile)
+	if err != nil {
+		return err
+	}
+	app.dashboard, err = dashboard.New(dashboard.Config{
+		Port:    app.env.DashboardPort,
+		Token:   token,
+		Version: build.Version,
+		Logger:  app.logger.With("component", "dashboard"),
+	})
+	if err != nil {
+		return err
+	}
+	if err := app.dashboard.Start(); err != nil {
+		return fmt.Errorf("dashboard: %w", err)
+	}
+	if !strings.HasPrefix(app.env.PublicURL, "https://") {
+		app.logger.Warn("dashboard is served over plain HTTP, put it behind HTTPS outside a trusted network")
+	}
+	return nil
+}
+
 func newRunLogServer(env *bootstrap.Config, logsDir string, mux *http.ServeMux) *http.Server {
 	if !env.LogServerEnabled() {
 		return nil
@@ -362,6 +393,11 @@ func (app *App) shutdown(httpServer *http.Server) {
 	if app.adminServer != nil {
 		if err := app.adminServer.Shutdown(shutCtx); err != nil {
 			app.logger.Warn("admin server shutdown error", "err", err)
+		}
+	}
+	if app.dashboard != nil {
+		if err := app.dashboard.Shutdown(shutCtx); err != nil {
+			app.logger.Warn("dashboard shutdown error", "err", err)
 		}
 	}
 	if err := httpServer.Shutdown(shutCtx); err != nil {

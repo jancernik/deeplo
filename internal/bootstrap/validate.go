@@ -32,6 +32,18 @@ func (env *Config) Validate() []ValidationError {
 	if env.LogServerPort != 0 && (env.LogServerPort < 1 || env.LogServerPort > 65535) {
 		add("DEEPLO_LOG_SERVER_PORT", "must be 1–65535 when set, got %d", env.LogServerPort)
 	}
+	if env.Dashboard {
+		if env.DashboardTokenFile == "" {
+			add("DEEPLO_DASHBOARD_TOKEN_FILE", "required when DEEPLO_DASHBOARD=true")
+		}
+		if env.DashboardPort < 1 || env.DashboardPort > 65535 {
+			add("DEEPLO_DASHBOARD_PORT", "must be 1–65535, got %d", env.DashboardPort)
+		} else if env.DashboardPort == env.HTTPPort {
+			add("DEEPLO_DASHBOARD_PORT", "must differ from DEEPLO_HTTP_PORT")
+		} else if env.LogServerEnabled() && env.DashboardPort == env.LogServerListenPort() {
+			add("DEEPLO_DASHBOARD_PORT", "must differ from DEEPLO_LOG_SERVER_PORT")
+		}
+	}
 	if env.UnixSocket != "" && !strings.HasSuffix(env.UnixSocket, ".sock") {
 		add("DEEPLO_UNIX_SOCKET", "must be a Unix socket path ending in .sock")
 	}

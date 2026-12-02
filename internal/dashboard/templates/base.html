@@ -1,0 +1,19 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · deeplo</title>
+<link rel="stylesheet" href="/static/style.css?v={{.Version}}">
+</head>
+<body>
+{{if .SignedIn}}<header>
+<a class="brand" href="/">deeplo</a>
+<form method="post" action="/logout"><button type="submit">Log out</button></form>
+</header>
+{{end}}<main>
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{end}}

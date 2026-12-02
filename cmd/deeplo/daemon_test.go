@@ -9,12 +9,15 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -128,6 +131,8 @@ projects:
 			"DEEPLO_CONFIG_REPO_URL=",
 			"DEEPLO_CONFIG_WATCH=false",
 			"DEEPLO_LOG_SERVER=false",
+			"DEEPLO_DASHBOARD=false",
+			"DEEPLO_DASHBOARD_TOKEN_FILE=",
 			"DEEPLO_PUBLIC_URL=",
 			"DEEPLO_ADMIN_GROUP=",
 			"DEEPLO_GITHUB_TOKEN_FILE=",
@@ -148,13 +153,31 @@ func (daemon *daemonEnv) cli(t *testing.T, args ...string) (string, string, int)
 
 // Starts the daemon, waits until the admin API answers, and stops it with SIGTERM
 // when the test ends. Returns the daemon's log.
-func (daemon *daemonEnv) start(t *testing.T) *bytes.Buffer {
+// The daemon writes its log from another goroutine while tests read it.
+type logBuffer struct {
+	mutex  sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (logs *logBuffer) Write(p []byte) (int, error) {
+	logs.mutex.Lock()
+	defer logs.mutex.Unlock()
+	return logs.buffer.Write(p)
+}
+
+func (logs *logBuffer) String() string {
+	logs.mutex.Lock()
+	defer logs.mutex.Unlock()
+	return logs.buffer.String()
+}
+
+func (daemon *daemonEnv) start(t *testing.T) *logBuffer {
 	t.Helper()
-	var logs bytes.Buffer
+	logs := &logBuffer{}
 	cmd := exec.Command(deeploPath, "daemon")
 	cmd.Env = daemon.env
-	cmd.Stdout = &logs
-	cmd.Stderr = &logs
+	cmd.Stdout = logs
+	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +216,7 @@ func (daemon *daemonEnv) start(t *testing.T) *bytes.Buffer {
 			t.Errorf("admin socket left behind after shutdown: %v", err)
 		}
 	})
-	return &logs
+	return logs
 }
 
 type eventStream struct {
@@ -363,5 +386,75 @@ func TestDaemon_InvalidConfigPausesDeploys(t *testing.T) {
 	}
 	if history, _, _ := daemon.cli(t, "deploys", "history"); !strings.Contains(history, "No runs recorded yet") {
 		t.Errorf("nothing should have run:\n%s", history)
+	}
+}
+
+// Replaces env settings by key.
+func (daemon *daemonEnv) set(values ...string) {
+	for _, value := range values {
+		key, _, _ := strings.Cut(value, "=")
+		for i, existing := range daemon.env {
+			if strings.HasPrefix(existing, key+"=") {
+				daemon.env = append(daemon.env[:i], daemon.env[i+1:]...)
+				break
+			}
+		}
+		daemon.env = append(daemon.env, value)
+	}
+}
+
+func TestDaemon_Dashboard(t *testing.T) {
+	daemon := newDaemonEnv(t)
+	token := strings.Repeat("a1", 16)
+	tokenFile := filepath.Join(daemon.dir, "dashboard_token")
+	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	daemon.set("DEEPLO_DASHBOARD=true", fmt.Sprintf("DEEPLO_DASHBOARD_PORT=%d", port), "DEEPLO_DASHBOARD_TOKEN_FILE="+tokenFile)
+	logs := daemon.start(t)
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	login, err := client.PostForm(base+"/login", url.Values{"token": {token}})
+	if err != nil {
+		t.Fatalf("login: %v\n%s", err, logs.String())
+	}
+	_ = login.Body.Close()
+	if login.StatusCode != http.StatusSeeOther || len(login.Cookies()) != 1 {
+		t.Fatalf("login: %d %v", login.StatusCode, login.Header)
+	}
+	request, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+	request.AddCookie(login.Cookies()[0])
+	home, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(home.Body)
+	_ = home.Body.Close()
+	if home.StatusCode != http.StatusOK || !strings.Contains(string(body), "Overview") {
+		t.Errorf("home: %d\n%s", home.StatusCode, body)
+	}
+	if !strings.Contains(logs.String(), "dashboard is served over plain HTTP") {
+		t.Errorf("missing the plain HTTP warning:\n%s", logs.String())
+	}
+}
+
+// A weak token stops the daemon before it serves anything.
+func TestDaemon_DashboardRejectsShortToken(t *testing.T) {
+	daemon := newDaemonEnv(t)
+	tokenFile := filepath.Join(daemon.dir, "dashboard_token")
+	if err := os.WriteFile(tokenFile, []byte("short\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	daemon.set("DEEPLO_DASHBOARD=true", fmt.Sprintf("DEEPLO_DASHBOARD_PORT=%d", freePort(t)), "DEEPLO_DASHBOARD_TOKEN_FILE="+tokenFile)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, deeploPath, "daemon")
+	cmd.Env = daemon.env
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "is shorter than 32 characters. Generate one with:\n  openssl rand -hex 32 > "+tokenFile) {
+		t.Errorf("err=%v output:\n%s", err, output)
 	}
 }

@@ -145,3 +145,22 @@ func TestEnvCheckKeyUnreadableByServiceUser(t *testing.T) {
 		t.Errorf("env check: expected the key field and service user named, got:\n%s", out)
 	}
 }
+
+func TestEnvCheckDashboardTokenFileMissing(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(keyFile, []byte("KEY"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(dir, "deeplo.env")
+	contents := "DEEPLO_DATA_DIR=" + dir + "\nDEEPLO_SSH_PRIVATE_KEY_FILE=" + keyFile +
+		"\nDEEPLO_DASHBOARD=true\nDEEPLO_DASHBOARD_TOKEN_FILE=" + dir + "/dashboard_token\n"
+	if err := os.WriteFile(envFile, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runEnvCheckCmd(t, envFile)
+	if err == nil || !strings.Contains(out, "ERROR  DEEPLO_DASHBOARD_TOKEN_FILE") {
+		t.Errorf("err=%v output:\n%s", err, out)
+	}
+}

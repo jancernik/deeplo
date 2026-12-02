@@ -20,6 +20,9 @@
 // DEEPLO_ADMIN_GROUP                    group given access to the admin socket     optional (native: the operator's group)
 // DEEPLO_LOG_SERVER                     serve run logs over HTTP (true/false)      default: false
 // DEEPLO_LOG_SERVER_PORT                port for run logs; matches HTTP = shared   default: 8470
+// DEEPLO_DASHBOARD                      serve the web dashboard (true/false)       default: false
+// DEEPLO_DASHBOARD_PORT                 port for the web dashboard                 default: 8471
+// DEEPLO_DASHBOARD_TOKEN_FILE           dashboard login token file                 required with DEEPLO_DASHBOARD
 
 // DEEPLO_MAX_WORKERS                    max concurrent deploys; 0 = NumCPU         default: 0
 // DEEPLO_MAX_HOST_CONCURRENCY           max concurrent deploys per host            default: 1
@@ -59,6 +62,8 @@ const DefaultUnixSocket = "/run/deeplo/deeplo.sock"
 
 const DefaultHTTPPort = 8470
 
+const DefaultDashboardPort = 8471
+
 type Config struct {
 	Source Source
 
@@ -84,6 +89,10 @@ type Config struct {
 	AdminGroup    string
 	LogServer     bool
 	LogServerPort int
+
+	Dashboard          bool
+	DashboardPort      int
+	DashboardTokenFile string
 
 	MaxWorkers         int
 	MaxHostConcurrency int
@@ -205,6 +214,10 @@ func LoadEnvFrom(getenv func(string) string) *Config {
 		AdminGroup:    envString("DEEPLO_ADMIN_GROUP", ""),
 		LogServer:     envBool("DEEPLO_LOG_SERVER"),
 		LogServerPort: envInt("DEEPLO_LOG_SERVER_PORT", DefaultHTTPPort),
+
+		Dashboard:          envBool("DEEPLO_DASHBOARD"),
+		DashboardPort:      envInt("DEEPLO_DASHBOARD_PORT", DefaultDashboardPort),
+		DashboardTokenFile: envString("DEEPLO_DASHBOARD_TOKEN_FILE", ""),
 
 		MaxWorkers:         envInt("DEEPLO_MAX_WORKERS", 0),
 		MaxHostConcurrency: envInt("DEEPLO_MAX_HOST_CONCURRENCY", 1),
