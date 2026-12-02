@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jancernik/deeplo/internal/utils"
 )
 
 var timeNow = time.Now
@@ -24,24 +26,7 @@ func shortCommit(sha string) string {
 }
 
 func formatRelativeTime(when time.Time) string {
-	if when.IsZero() {
-		return "-"
-	}
-	elapsed := timeNow().Sub(when)
-	switch {
-	case elapsed < 0:
-		return "just now"
-	case elapsed < time.Minute:
-		return "just now"
-	case elapsed < time.Hour:
-		return fmt.Sprintf("%dm ago", int(elapsed.Minutes()))
-	case elapsed < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(elapsed.Hours()))
-	case elapsed < 7*24*time.Hour:
-		return fmt.Sprintf("%dd ago", int(elapsed.Hours()/24))
-	default:
-		return when.UTC().Format("2006-01-02")
-	}
+	return utils.RelativeTime(when, timeNow())
 }
 
 func exactArg(name, hint string) cobra.PositionalArgs {

@@ -56,3 +56,21 @@ func TestTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestSetRepoObserver(t *testing.T) {
+	store := NewFileStore(t.TempDir())
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	var seen []*RepoState
+	store.SetRepoObserver(func(repo *RepoState) { seen = append(seen, repo) })
+
+	repo := &RepoState{Repo: "infra", Branch: "main", LastSeenSha: "abc"}
+	if err := store.SaveRepoState(repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.LastSeenSha = "changed after save"
+	if len(seen) != 1 || seen[0].LastSeenSha != "abc" || seen[0].UpdatedAt.IsZero() {
+		t.Errorf("seen = %+v, want a stamped copy of the saved state", seen)
+	}
+}

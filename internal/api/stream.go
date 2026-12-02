@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,25 +16,6 @@ import (
 const RunStatusTrailer = "Deeplo-Run-Status"
 
 var eventsHeartbeat = 15 * time.Second
-
-// Prepares a long-lived response. It lifts the server's write timeout and
-// returns a context that also ends when the server starts shutting down.
-// Ending it interrupts a write blocked on a client that stopped reading.
-func (server *Server) startStream(w http.ResponseWriter, r *http.Request) (context.Context, *http.ResponseController, context.CancelFunc) {
-	controller := http.NewResponseController(w)
-	_ = controller.SetWriteDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(r.Context())
-	stopAfter := context.AfterFunc(server.shuttingDown, cancel)
-	stopInterrupt := context.AfterFunc(ctx, func() {
-		_ = controller.SetWriteDeadline(time.Now())
-	})
-	return ctx, controller, func() {
-		// Stop the interrupt first: a normal end still writes its trailer.
-		stopInterrupt()
-		stopAfter()
-		cancel()
-	}
-}
 
 // Writes a followed run log, sending the headers with the first bytes so an
 // error found before then still gets a proper status.
@@ -67,7 +47,7 @@ func (stream *logStream) Write(p []byte) (int, error) {
 }
 
 func (server *Server) followRunLog(w http.ResponseWriter, r *http.Request, id string) {
-	ctx, controller, stop := server.startStream(w, r)
+	ctx, controller, stop := server.streams.Start(w, r)
 	defer stop()
 
 	stream := &logStream{w: w, controller: controller}
@@ -94,7 +74,7 @@ func (server *Server) followRunLog(w http.ResponseWriter, r *http.Request, id st
 // Streams daemon events as SSE, named by event type with the JSON event as
 // data. A client that falls behind gets a "lagged" event and the stream ends.
 func (server *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	ctx, controller, stop := server.startStream(w, r)
+	ctx, controller, stop := server.streams.Start(w, r)
 	defer stop()
 
 	subscription := server.config.Operations.Subscribe(64)

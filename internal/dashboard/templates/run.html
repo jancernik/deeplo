@@ -1,0 +1,20 @@
+{{define "content"}}<h1>Run <code>{{.Run.ID}}</code></h1>
+<div data-live="run" data-partial="{{.Partial}}">
+{{template "live" .}}
+</div>
+<h2>Log</h2>
+<pre class="log"{{if .Streaming}} data-log-stream="/runs/{{.Run.ID}}/log/stream"{{end}}>{{if .Streaming}}{{else if .Log}}{{.Log}}{{else}}No log recorded.{{end}}</pre>
+{{end}}
+
+{{define "live"}}{{with .Run}}<dl class="details">
+<dt>Status</dt><dd><span class="badge badge-{{.Status}}">{{.Status}}</span>{{if .Kind}} <span class="muted">{{.Kind}}</span>{{end}}</dd>
+<dt>Target</dt><dd>{{.Project}} on {{.Host}}</dd>
+{{with .CommitSha}}<dt>Commit</dt><dd><code>{{.}}</code></dd>{{end}}
+{{with .Branch}}<dt>Branch</dt><dd>{{.}}</dd>{{end}}
+{{with .TriggerSource}}<dt>Trigger</dt><dd>{{.}}</dd>{{end}}
+{{if not .QueuedAt.IsZero}}<dt>Queued</dt><dd>{{stamp .QueuedAt}}</dd>{{end}}
+{{if not .StartedAt.IsZero}}<dt>Started</dt><dd>{{stamp .StartedAt}}</dd>{{end}}
+{{with .CompletedAt}}<dt>Finished</dt><dd>{{stamp .}}</dd>{{end}}
+{{with .Error}}<dt>Error</dt><dd class="error">{{.}}</dd>{{end}}
+</dl>
+{{end}}{{end}}

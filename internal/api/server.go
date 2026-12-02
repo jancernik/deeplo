@@ -15,6 +15,7 @@ import (
 
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
+	"github.com/jancernik/deeplo/internal/httpstream"
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
@@ -48,15 +49,12 @@ type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
 
-	// Cancelled when Shutdown starts, which ends open streams.
-	shuttingDown   context.Context
-	signalShutdown context.CancelFunc
+	streams *httpstream.Streams
 }
 
 // Wires up the admin API server. Call Start to begin accepting connections.
 func New(serverConfig Config) *Server {
-	server := &Server{config: serverConfig}
-	server.shuttingDown, server.signalShutdown = context.WithCancel(context.Background())
+	server := &Server{config: serverConfig, streams: httpstream.New()}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", server.handleHealth)
@@ -75,7 +73,7 @@ func New(serverConfig Config) *Server {
 		ReadTimeout:  60 * time.Second,
 		WriteTimeout: 60 * time.Second,
 	}
-	server.httpServer.RegisterOnShutdown(server.signalShutdown)
+	server.httpServer.RegisterOnShutdown(server.streams.CloseAll)
 	return server
 }
 

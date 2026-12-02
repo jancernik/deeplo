@@ -1,0 +1,27 @@
+{{define "content"}}<h1>Runs</h1>
+<form class="filters" method="get" action="/runs" data-submit-on-change>
+<select name="project" aria-label="Project"><option value="">All projects</option>{{range .Projects}}<option{{if eq . $.Project}} selected{{end}}>{{.}}</option>{{end}}</select>
+<select name="host" aria-label="Host"><option value="">All hosts</option>{{range .Hosts}}<option{{if eq . $.Host}} selected{{end}}>{{.}}</option>{{end}}</select>
+<noscript><button type="submit">Filter</button></noscript>
+</form>
+<div data-live="run" data-partial="{{.Partial}}">
+{{template "live" .}}
+</div>
+{{end}}
+
+{{define "live"}}{{if .Runs}}<div class="table"><table>
+<thead><tr><th>Run</th><th>Project</th><th>Host</th><th>Status</th><th>Commit</th><th>Trigger</th><th>When</th></tr></thead>
+<tbody>
+{{range .Runs}}<tr>
+<td class="wide"><a href="/runs/{{.ID}}"><code>{{.ID}}</code></a></td>
+<td data-label="Project">{{.Project}}</td>
+<td data-label="Host">{{.Host}}</td>
+<td data-label="Status"><span class="badge badge-{{.Status}}">{{.Status}}</span>{{if .Kind}} <span class="muted">{{.Kind}}</span>{{end}}</td>
+<td data-label="Commit">{{with .CommitSha}}<code title="{{.}}">{{short .}}</code>{{else}}-{{end}}</td>
+<td data-label="Trigger">{{with .TriggerSource}}{{.}}{{else}}-{{end}}</td>
+<td data-label="When" class="muted">{{ago .RecordedAt}}</td>
+</tr>
+{{end}}</tbody>
+</table></div>
+{{else}}<p class="muted">No runs recorded yet.</p>
+{{end}}{{end}}

@@ -4,11 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · deeplo</title>
+<link rel="icon" href="/static/favicon.png?v={{.Version}}" type="image/png">
 <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
-</head>
+{{if .SignedIn}}<script src="/static/app.js?v={{.Version}}" defer></script>
+{{end}}</head>
 <body>
 {{if .SignedIn}}<header>
-<a class="brand" href="/">deeplo</a>
+<nav>
+<a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a>
+<a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
+</nav>
 <form method="post" action="/logout"><button type="submit">Log out</button></form>
 </header>
 {{end}}<main>

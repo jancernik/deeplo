@@ -15,9 +15,10 @@ import (
 )
 
 type FileStore struct {
-	dataPath    string
-	mu          sync.Mutex
-	runObserver func(*Deployment)
+	dataPath     string
+	mu           sync.Mutex
+	runObserver  func(*Deployment)
+	repoObserver func(*RepoState)
 	// Pending and running runs by ID, as saved by this process.
 	active map[string]*Deployment
 }
@@ -45,6 +46,14 @@ func (store *FileStore) SetRunObserver(observer func(*Deployment)) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.runObserver = observer
+}
+
+// Sets a function called with a copy of each repo state after it is written,
+// under the same rules as SetRunObserver.
+func (store *FileStore) SetRepoObserver(observer func(*RepoState)) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.repoObserver = observer
 }
 
 // Writes the run record to history. Executed deploys also become the latest
@@ -361,7 +370,13 @@ func (store *FileStore) SaveRepoState(repoState *RepoState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("create repo state dir: %w", err)
 	}
-	return writeJSON(path, &snapshot)
+	if err := writeJSON(path, &snapshot); err != nil {
+		return err
+	}
+	if store.repoObserver != nil {
+		store.repoObserver(&snapshot)
+	}
+	return nil
 }
 
 func (store *FileStore) GetRepoState(repoName, branch string) (*RepoState, error) {

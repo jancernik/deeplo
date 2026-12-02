@@ -1,0 +1,31 @@
+{{define "content"}}<h1>Overview</h1>
+<div data-live="run repo config" data-partial="{{.Partial}}">
+{{template "live" .}}
+</div>
+{{end}}
+
+{{define "live"}}{{$paused := .Status.Issues}}
+{{with .Status.Issues}}<div class="banner" role="alert">
+<p>Deploys are paused until the config is fixed:</p>
+<ul>{{range .}}<li><code>{{.Field}}</code>: {{.Message}}</li>{{end}}</ul>
+</div>
+{{end}}{{if .Status.Targets}}<div class="table"><table>
+<thead><tr><th>Project</th><th>Host</th><th>State</th><th>Commit</th><th>Head</th><th>Last run</th><th></th></tr></thead>
+<tbody>
+{{range .Status.Targets}}<tr>
+<td data-label="Project">{{.Project}}</td>
+<td data-label="Host">{{.Host}}</td>
+<td data-label="State"><span class="badge badge-{{.State}}">{{.State}}</span></td>
+<td data-label="Commit">{{with .Latest}}<code title="{{.CommitSha}}">{{short .CommitSha}}</code>{{else}}-{{end}}</td>
+<td data-label="Head">{{with .Head}}<code title="{{.}}">{{short .}}</code>{{else}}-{{end}}</td>
+<td data-label="Last run">{{with lastRun .}}<a href="/runs/{{.ID}}">{{ago .RecordedAt}}</a>{{else}}-{{end}}</td>
+<td class="wide"><form method="post" action="/deploy" data-confirm="Deploy {{.Project}} to {{.Host}}?">
+<input type="hidden" name="project" value="{{.Project}}">
+<input type="hidden" name="host" value="{{.Host}}">
+<button type="submit"{{if $paused}} disabled{{end}}>Deploy</button>
+</form></td>
+</tr>
+{{end}}</tbody>
+</table></div>
+{{else}}<p class="muted">No projects configured.</p>
+{{end}}{{end}}
