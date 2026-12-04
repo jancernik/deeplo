@@ -1,0 +1,26 @@
+{{define "content"}}<h1>Containers</h1>
+<form class="filters" method="get" action="/containers"><button type="submit">Refresh</button></form>
+{{range .Containers}}<h2>{{.Host}}</h2>
+{{if .Err}}<p class="error">{{.Err}}</p>
+{{else}}<div class="table"><table>
+<thead><tr><th>Project</th><th>Service</th><th>State</th><th>Status</th><th>Image</th></tr></thead>
+<tbody>
+{{range .Projects}}{{if .Err}}<tr>
+<td data-label="Project">{{.Project}}</td>
+<td class="wide error" colspan="4">{{.Err}}</td>
+</tr>
+{{else}}{{$project := .Project}}{{range .Services}}<tr>
+<td data-label="Project">{{$project}}</td>
+<td data-label="Service">{{.Service}}</td>
+<td data-label="State">{{with containerBadge .}}<span class="badge badge-{{.Class}}">{{.Label}}</span>{{end}}</td>
+<td class="wide" data-label="Status">{{.Status}}</td>
+<td class="wide" data-label="Image">{{with .Image}}<code>{{.}}</code>{{else}}-{{end}}</td>
+</tr>
+{{else}}<tr>
+<td data-label="Project">{{$project}}</td>
+<td class="wide muted" colspan="4">No containers</td>
+</tr>
+{{end}}{{end}}{{end}}</tbody>
+</table></div>
+{{end}}{{else}}<p class="muted">No projects configured.</p>
+{{end}}{{end}}

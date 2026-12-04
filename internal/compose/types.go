@@ -50,6 +50,7 @@ type ServiceStatus struct {
 	Command    string      `json:"Command"`
 	Project    string      `json:"Project"`
 	Service    string      `json:"Service"`
+	Image      string      `json:"Image"`
 	State      string      `json:"State"`
 	Status     string      `json:"Status"`
 	Health     string      `json:"Health"`

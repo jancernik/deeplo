@@ -300,7 +300,7 @@ func TestHandleRefresh_WireFormat(t *testing.T) {
 		ops.containers = func(context.Context) []service.HostContainers {
 			return []service.HostContainers{
 				{Host: "prod", Projects: []service.ProjectContainers{
-					{Project: "web", Services: []compose.ServiceStatus{{Service: "app", State: "running", Status: "Up", Health: "healthy"}}},
+					{Project: "web", Services: []compose.ServiceStatus{{Service: "app", State: "running", Status: "Up", Health: "healthy", Image: "nginx:1.27"}}},
 					{Project: "empty"},
 					{Project: "broken", Err: errors.New("compose ps: exit status 1")},
 				}},
@@ -313,7 +313,7 @@ func TestHandleRefresh_WireFormat(t *testing.T) {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
 	want := `{"hosts":[{"host":"prod","projects":[` +
-		`{"project":"web","services":[{"service":"app","state":"running","status":"Up"}]},` +
+		`{"project":"web","services":[{"service":"app","state":"running","status":"Up","image":"nginx:1.27"}]},` +
 		`{"project":"empty","services":null},` +
 		`{"project":"broken","error":"compose ps: exit status 1","services":null}]},` +
 		`{"host":"stage","error":"SSH dial: timeout"}]}` + "\n"

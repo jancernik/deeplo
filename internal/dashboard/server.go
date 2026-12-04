@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/httpstream"
@@ -29,7 +30,7 @@ import (
 //go:embed templates static
 var files embed.FS
 
-var pages = []string{"login", "overview", "runs", "run", "error"}
+var pages = []string{"login", "overview", "containers", "runs", "run", "error"}
 
 // The operations the dashboard uses, implemented by *service.Service.
 type Operations interface {
@@ -40,6 +41,7 @@ type Operations interface {
 	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
 	Subscribe(buffer int) *events.Subscription
 	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
+	Containers(ctx context.Context) []service.HostContainers
 }
 
 type Config struct {
@@ -61,9 +63,10 @@ type Server struct {
 }
 
 var templateFuncs = template.FuncMap{
-	"ago":   func(when time.Time) string { return utils.RelativeTime(when, time.Now()) },
-	"short": shortSha,
-	"stamp": func(when time.Time) string { return when.UTC().Format("2006-01-02 15:04:05 UTC") },
+	"ago":            func(when time.Time) string { return utils.RelativeTime(when, time.Now()) },
+	"short":          shortSha,
+	"stamp":          func(when time.Time) string { return when.UTC().Format("2006-01-02 15:04:05 UTC") },
+	"containerBadge": containerBadge,
 	"lastRun": func(target service.TargetStatus) *state.Deployment {
 		if len(target.Active) > 0 {
 			return target.Active[len(target.Active)-1]
@@ -108,6 +111,7 @@ func (server *Server) routes() http.Handler {
 
 	private := http.NewServeMux()
 	private.HandleFunc("GET /{$}", server.overview)
+	private.HandleFunc("GET /containers", server.containers)
 	private.HandleFunc("GET /runs", server.runs)
 	private.HandleFunc("GET /runs/{id}", server.run)
 	private.HandleFunc("GET /runs/{id}/log/stream", server.logStream)
@@ -205,6 +209,8 @@ type pageData struct {
 
 	Status *service.Status
 
+	Containers []service.HostContainers
+
 	Runs     []*state.Deployment
 	Project  string
 	Host     string
@@ -254,6 +260,22 @@ func cacheFor(maxAge time.Duration, next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Returns the badge label and style of a container.
+func containerBadge(container compose.ServiceStatus) struct{ Label, Class string } {
+	label := container.State
+	if strings.EqualFold(container.Health, "unhealthy") {
+		label = "unhealthy"
+	}
+	switch {
+	case container.Problem() != "":
+		return struct{ Label, Class string }{label, "failed"}
+	case strings.EqualFold(container.State, "running"):
+		return struct{ Label, Class string }{label, "success"}
+	default:
+		return struct{ Label, Class string }{label, "skipped"}
+	}
 }
 
 func shortSha(sha string) string {

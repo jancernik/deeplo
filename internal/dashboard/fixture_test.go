@@ -2,19 +2,23 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/planner"
 	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/service"
+	"github.com/jancernik/deeplo/internal/ssh"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
@@ -32,6 +36,10 @@ type fixture struct {
 	config     *config.Config
 	dispatched []planner.RepoEvent
 	cookie     *http.Cookie
+	// Answers commands per host address. Hosts in downHosts refuse the connection.
+	hostRun   func(address, command string) (string, error)
+	downHosts []string
+	dialHook  func(ctx context.Context)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -69,6 +77,8 @@ func newFixture(t *testing.T) *fixture {
 		},
 		DeployCtx: context.Background(),
 		Logger:    logger,
+		Env:       &bootstrap.Config{},
+		Dialer:    fakeDialer{fixture: fixture},
 	})
 	server, err := New(Config{Token: testToken, SessionTTL: testTTL, Version: "1.2.3", Operations: operations, Logger: logger})
 	if err != nil {
@@ -109,3 +119,27 @@ func (fixture *fixture) get(t *testing.T, target string) (*http.Response, string
 	resp := serve(t, fixture.server, http.MethodGet, target, nil, withCookie(fixture.cookie))
 	return resp, readBody(t, resp)
 }
+
+type fakeDialer struct{ fixture *fixture }
+
+func (dialer fakeDialer) Dial(ctx context.Context, dialConfig ssh.DialConfig) (ssh.Connection, error) {
+	if dialer.fixture.dialHook != nil {
+		dialer.fixture.dialHook(ctx)
+	}
+	if dialer.fixture.hostRun == nil || slices.Contains(dialer.fixture.downHosts, dialConfig.Address) {
+		return nil, errors.New("unreachable")
+	}
+	return fakeConn{run: dialer.fixture.hostRun, address: dialConfig.Address}, nil
+}
+
+type fakeConn struct {
+	run     func(address, command string) (string, error)
+	address string
+}
+
+func (conn fakeConn) Run(_ context.Context, command string) (string, string, error) {
+	stdout, err := conn.run(conn.address, command)
+	return stdout, "", err
+}
+func (fakeConn) Upload(context.Context, string, string) error { return nil }
+func (fakeConn) Close() error                                 { return nil }

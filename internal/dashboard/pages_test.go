@@ -257,3 +257,66 @@ func TestLoginReturnsToRequestedPage(t *testing.T) {
 		}
 	}
 }
+
+func TestContainers(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.config.Projects = append(fixture.config.Projects,
+		config.Project{Name: "api", Repo: "infra", RepoSubdir: "api", Targets: []string{"vm-1", "vm-2"}},
+		config.Project{Name: "jobs", Repo: "infra", RepoSubdir: "jobs", Targets: []string{"vm-1"}},
+	)
+	fixture.config.ApplyDefaults()
+	fixture.downHosts = []string{"10.0.0.2"}
+	fixture.hostRun = func(_, command string) (string, error) {
+		switch {
+		case strings.Contains(command, "'web'"):
+			return `{"Service":"app","State":"running","Health":"healthy","Status":"Up 2 minutes (healthy)","Image":"nginx:1.27"}
+{"Service":"migrate","State":"exited","ExitCode":0,"Status":"Exited (0) 2 minutes ago","Image":"app:latest"}
+{"Service":"worker","State":"exited","ExitCode":1,"Status":"Exited (1) 1 minute ago","Image":"app:latest"}
+{"Service":"cache","State":"running","Health":"unhealthy","Status":"Up 1 minute (unhealthy)","Image":"redis:7"}`, nil
+		case strings.Contains(command, "'api'"):
+			return "", nil
+		default:
+			return "", errors.New("no such project")
+		}
+	}
+
+	resp, body := fixture.get(t, "/containers")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	mustContain(t, body,
+		`<a href="/containers" aria-current="page">Containers</a>`,
+		`<h2>vm-1</h2>`, `<h2>vm-2</h2>`,
+		`<td data-label="Service">app</td>`+"\n"+`<td data-label="State"><span class="badge badge-success">running</span></td>`,
+		`<td data-label="Service">migrate</td>`+"\n"+`<td data-label="State"><span class="badge badge-skipped">exited</span></td>`,
+		`<td data-label="Service">worker</td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">exited</span></td>`,
+		`<td data-label="Service">cache</td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">unhealthy</span></td>`,
+		`<td class="wide" data-label="Image"><code>nginx:1.27</code></td>`,
+		`Up 2 minutes (healthy)`,
+		`<td data-label="Project">api</td>`+"\n"+`<td class="wide muted" colspan="4">No containers</td>`,
+		`<td data-label="Project">jobs</td>`+"\n"+`<td class="wide error" colspan="4">compose ps: no such project`,
+		`<p class="error">SSH dial: unreachable</p>`,
+	)
+
+	fixture.config.Projects = nil
+	_, body = fixture.get(t, "/containers")
+	mustContain(t, body, `No projects configured.`)
+}
+
+// A host that never answers must not outlast the server's write timeout.
+func TestContainersBoundsSlowHosts(t *testing.T) {
+	fixture := newFixture(t)
+	var deadline time.Time
+	fixture.dialHook = func(ctx context.Context) {
+		deadline, _ = ctx.Deadline()
+	}
+	fixture.hostRun = func(string, string) (string, error) { return "", nil }
+	start := time.Now()
+	fixture.get(t, "/containers")
+	if deadline.IsZero() || deadline.Sub(start) > hostRequestTimeout+time.Second {
+		t.Errorf("containers deadline = %v after start, want at most %v", deadline.Sub(start), hostRequestTimeout)
+	}
+	if hostRequestTimeout >= fixture.server.httpServer.WriteTimeout {
+		t.Errorf("containers timeout %v must stay under the write timeout %v", hostRequestTimeout, fixture.server.httpServer.WriteTimeout)
+	}
+}

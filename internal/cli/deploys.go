@@ -121,7 +121,7 @@ func runDeploysContainers(cmd *cobra.Command) error {
 	}
 
 	writer := newTabWriter(out)
-	fmt.Fprintln(writer, "PROJECT\tHOST\tSERVICE\tSTATE\tSTATUS") //nolint:errcheck
+	fmt.Fprintln(writer, "PROJECT\tHOST\tSERVICE\tSTATE\tSTATUS\tIMAGE") //nolint:errcheck
 
 	var anyError bool
 	for _, host := range resp.Hosts {
@@ -137,13 +137,17 @@ func runDeploysContainers(cmd *cobra.Command) error {
 				continue
 			}
 			if len(project.Services) == 0 {
-				fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
-					project.Project, host.Host, "(none)", "-", "not deployed")
+				fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
+					project.Project, host.Host, "(none)", "-", "not deployed", "-")
 				continue
 			}
 			for _, service := range project.Services {
-				fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
-					project.Project, host.Host, service.Service, service.State, service.Status)
+				image := service.Image
+				if image == "" {
+					image = "-"
+				}
+				fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", //nolint:errcheck
+					project.Project, host.Host, service.Service, service.State, service.Status, image)
 			}
 		}
 	}

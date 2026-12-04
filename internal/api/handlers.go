@@ -54,6 +54,7 @@ type RefreshService struct {
 	Service string `json:"service"`
 	State   string `json:"state"`
 	Status  string `json:"status"`
+	Image   string `json:"image,omitempty"`
 }
 
 type RefreshProject struct {
@@ -202,7 +203,7 @@ func (server *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		for _, project := range host.Projects {
 			services := make([]RefreshService, 0, len(project.Services))
 			for _, svc := range project.Services {
-				services = append(services, RefreshService{Service: svc.Service, State: svc.State, Status: svc.Status})
+				services = append(services, RefreshService{Service: svc.Service, State: svc.State, Status: svc.Status, Image: svc.Image})
 			}
 			if len(services) == 0 {
 				services = nil

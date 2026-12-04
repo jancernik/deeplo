@@ -1,12 +1,14 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/runlog"
 )
@@ -20,6 +22,16 @@ func (server *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.render(w, r, http.StatusOK, "overview", pageData{Title: "Overview", Nav: "overview", Partial: "/?partial=1", Status: status})
+}
+
+// Upper bound for pages that wait on hosts, under the server's write timeout.
+const hostRequestTimeout = 20 * time.Second
+
+func (server *Server) containers(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), hostRequestTimeout)
+	defer cancel()
+	hosts := server.config.Operations.Containers(ctx)
+	server.render(w, r, http.StatusOK, "containers", pageData{Title: "Containers", Nav: "containers", Containers: hosts})
 }
 
 func (server *Server) runs(w http.ResponseWriter, r *http.Request) {

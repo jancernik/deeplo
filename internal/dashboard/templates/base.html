@@ -12,6 +12,7 @@
 {{if .SignedIn}}<header>
 <nav>
 <a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a>
+<a href="/containers"{{if eq .Nav "containers"}} aria-current="page"{{end}}>Containers</a>
 <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
 </nav>
 <form method="post" action="/logout"><button type="submit">Log out</button></form>

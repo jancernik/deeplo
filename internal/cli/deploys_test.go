@@ -89,6 +89,40 @@ func TestDeploysContainersEmptyState(t *testing.T) {
 	}
 }
 
+func TestDeploysContainersTable(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/refresh", serveJSON(api.RefreshResponse{Hosts: []api.RefreshHost{
+		{Host: "vm-1", Projects: []api.RefreshProject{
+			{Project: "web", Services: []api.RefreshService{
+				{Service: "app", State: "running", Status: "Up", Image: "nginx:1.27"},
+				{Service: "migrate", State: "exited", Status: "Exited"},
+			}},
+			{Project: "api"},
+		}},
+	}}))
+	sock := startFakeDaemon(t, mux)
+
+	out, err := runDeploys(t, sock, "containers")
+	if err != nil {
+		t.Fatalf("deploys containers: %v", err)
+	}
+	want := [][]string{
+		{"PROJECT", "HOST", "SERVICE", "STATE", "STATUS", "IMAGE"},
+		{"web", "vm-1", "app", "running", "Up", "nginx:1.27"},
+		{"web", "vm-1", "migrate", "exited", "Exited", "-"},
+		{"api", "vm-1", "(none)", "-", "not", "deployed", "-"},
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("output:\n%s", out)
+	}
+	for i, fields := range want {
+		if got := strings.Fields(lines[i]); strings.Join(got, " ") != strings.Join(fields, " ") {
+			t.Errorf("line %d = %q, want %q", i, got, fields)
+		}
+	}
+}
+
 // The REPORT column appears once any deploy was reported, and a failed report shows as error.
 func TestDeploysStateReportColumn(t *testing.T) {
 	when := time.Now().Add(-time.Minute).UTC()
