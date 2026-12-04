@@ -4,18 +4,23 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/config"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/runlog"
+	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
 )
 
@@ -295,5 +300,141 @@ func TestShutdown_EndsStreamsBlockedOnSlowReaders(t *testing.T) {
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func getLogs(t *testing.T, url, query string) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.Get(url + "/api/v1/logs" + query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	return resp, string(data)
+}
+
+func TestHandleLogs_PassesTheRequest(t *testing.T) {
+	var got service.LogsRequest
+	var deadline bool
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.logs = func(ctx context.Context, request service.LogsRequest, w io.Writer) error {
+			got = request
+			_, deadline = ctx.Deadline()
+			if _, err := io.WriteString(w, "web-1  | ready\n"); err != nil {
+				return err
+			}
+			time.Sleep(150 * time.Millisecond)
+			_, err := io.WriteString(w, "web-1  | still here\n")
+			return err
+		}
+	})
+	url := serveHTTP(t, server, 50*time.Millisecond)
+
+	resp, body := getLogs(t, url, "?project=web&host=vm-1&service=app&service=db&tail=20&follow=true")
+	if resp.StatusCode != http.StatusOK || body != "web-1  | ready\nweb-1  | still here\n" || resp.Trailer.Get(LogsStatusTrailer) != "ok" {
+		t.Fatalf("status=%d body=%q trailer=%q", resp.StatusCode, body, resp.Trailer.Get(LogsStatusTrailer))
+	}
+	want := service.LogsRequest{Project: "web", Host: "vm-1", Services: []string{"app", "db"}, Tail: "20", Follow: true}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("request = %+v, want %+v", got, want)
+	}
+	if deadline {
+		t.Error("a followed log must not inherit the write timeout")
+	}
+}
+
+func TestHandleLogs_Errors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		query   string
+		err     error
+		output  string
+		status  int
+		message string
+		trailer string
+	}{
+		{name: "no project", query: "", status: http.StatusBadRequest, message: "project is required"},
+		{name: "bad follow", query: "?project=web&follow=maybe", status: http.StatusBadRequest, message: "follow must be true or false"},
+		{name: "invalid request", query: "?project=nope", err: requestErrorFor(t, "nope"), status: http.StatusBadRequest, message: `project "nope" not found`},
+		{name: "host failure", query: "?project=web", err: errors.New("SSH dial vm-1: refused"), status: http.StatusBadGateway, message: "SSH dial vm-1: refused"},
+		{name: "failure after output", query: "?project=web", output: "no such service: wbe\n", err: errors.New("compose logs: exit status 1\n(stderr: no such service)"),
+			status: http.StatusOK, trailer: "compose logs: exit status 1 (stderr: no such service)"},
+		{name: "no output", query: "?project=web", status: http.StatusOK, trailer: "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server, _ := newTestServer(t, func(ops *fakeOps) {
+				ops.logs = func(_ context.Context, _ service.LogsRequest, w io.Writer) error {
+					called = true
+					if tc.output != "" {
+						_, _ = io.WriteString(w, tc.output)
+					}
+					return tc.err
+				}
+			})
+			resp, body := getLogs(t, serveHTTP(t, server, time.Second), tc.query)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, tc.status, body)
+			}
+			if tc.message != "" && !strings.Contains(body, `"error":`+strconv.Quote(tc.message)) {
+				t.Errorf("body = %q, want error %q", body, tc.message)
+			}
+			if tc.status == http.StatusOK && body != tc.output {
+				t.Errorf("body = %q, want %q", body, tc.output)
+			}
+			if tc.status == http.StatusOK && resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+				t.Errorf("content type = %q", resp.Header.Get("Content-Type"))
+			}
+			if got := resp.Trailer.Get(LogsStatusTrailer); got != tc.trailer {
+				t.Errorf("trailer = %q, want %q", got, tc.trailer)
+			}
+			if tc.query == "" && called {
+				t.Error("request without a project reached the service")
+			}
+		})
+	}
+}
+
+// Returns the error the service gives for an unknown project.
+func requestErrorFor(t *testing.T, project string) error {
+	t.Helper()
+	svc := service.New(service.Config{GetConfig: func() *config.Config { return &config.Config{} }})
+	err := svc.Logs(context.Background(), service.LogsRequest{Project: project}, io.Discard)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	return err
+}
+
+// A follow cut by a daemon shutdown ends without the status trailer, so the
+// client can tell it from containers that stopped.
+func TestHandleLogs_ShutdownLeavesNoStatus(t *testing.T) {
+	server, _ := newTestServer(t, func(ops *fakeOps) {
+		ops.logs = func(ctx context.Context, _ service.LogsRequest, w io.Writer) error {
+			if _, err := io.WriteString(w, "web-1  | ready\n"); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	})
+	url := serveHTTP(t, server, time.Second)
+	resp, err := http.Get(url + "/api/v1/logs?project=web&follow=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	reader := bufio.NewReader(resp.Body)
+	if line := readLine(t, reader); line != "web-1  | ready\n" {
+		t.Fatalf("first line = %q", line)
+	}
+	server.streams.CloseAll()
+	_, _ = io.ReadAll(reader)
+	if got := resp.Trailer.Get(LogsStatusTrailer); got != "" {
+		t.Errorf("trailer = %q, want none", got)
 	}
 }

@@ -72,3 +72,19 @@ func RelativeTime(when, now time.Time) string {
 		return when.UTC().Format("2006-01-02")
 	}
 }
+
+// Keeps the last Limit bytes written to it.
+type TailBuffer struct {
+	Limit int
+	data  []byte
+}
+
+func (buffer *TailBuffer) Write(p []byte) (int, error) {
+	buffer.data = append(buffer.data, p...)
+	if extra := len(buffer.data) - buffer.Limit; extra > 0 {
+		buffer.data = buffer.data[extra:]
+	}
+	return len(p), nil
+}
+
+func (buffer *TailBuffer) String() string { return string(buffer.data) }

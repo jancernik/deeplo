@@ -28,6 +28,7 @@ func NewRootCmd() *cobra.Command {
 
 	add(DeploysCmd(), "inspect")
 	add(HealthCmd(), "inspect")
+	add(LogsCmd(), "inspect")
 	add(VersionCmd(), "inspect")
 
 	add(AuthorizeCmd(), "manage")

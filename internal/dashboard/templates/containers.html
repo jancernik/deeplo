@@ -1,6 +1,6 @@
 {{define "content"}}<h1>Containers</h1>
 <form class="filters" method="get" action="/containers"><button type="submit">Refresh</button></form>
-{{range .Containers}}<h2>{{.Host}}</h2>
+{{range .Containers}}{{$host := .Host}}<h2>{{.Host}}</h2>
 {{if .Err}}<p class="error">{{.Err}}</p>
 {{else}}<div class="table"><table>
 <thead><tr><th>Project</th><th>Service</th><th>State</th><th>Status</th><th>Image</th></tr></thead>
@@ -11,7 +11,7 @@
 </tr>
 {{else}}{{$project := .Project}}{{range .Services}}<tr>
 <td data-label="Project">{{$project}}</td>
-<td data-label="Service">{{.Service}}</td>
+<td data-label="Service"><a href="/logs?project={{$project}}&amp;host={{$host}}&amp;service={{.Service}}">{{.Service}}</a></td>
 <td data-label="State">{{with containerBadge .}}<span class="badge badge-{{.Class}}">{{.Label}}</span>{{end}}</td>
 <td class="wide" data-label="Status">{{.Status}}</td>
 <td class="wide" data-label="Image">{{with .Image}}<code>{{.}}</code>{{else}}-{{end}}</td>

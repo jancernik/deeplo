@@ -30,7 +30,7 @@ import (
 //go:embed templates static
 var files embed.FS
 
-var pages = []string{"login", "overview", "containers", "runs", "run", "error"}
+var pages = []string{"login", "overview", "containers", "logs", "runs", "run", "error"}
 
 // The operations the dashboard uses, implemented by *service.Service.
 type Operations interface {
@@ -42,6 +42,7 @@ type Operations interface {
 	Subscribe(buffer int) *events.Subscription
 	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
 	Containers(ctx context.Context) []service.HostContainers
+	Logs(ctx context.Context, request service.LogsRequest, w io.Writer) error
 }
 
 type Config struct {
@@ -112,6 +113,7 @@ func (server *Server) routes() http.Handler {
 	private := http.NewServeMux()
 	private.HandleFunc("GET /{$}", server.overview)
 	private.HandleFunc("GET /containers", server.containers)
+	private.HandleFunc("GET /logs", server.logs)
 	private.HandleFunc("GET /runs", server.runs)
 	private.HandleFunc("GET /runs/{id}", server.run)
 	private.HandleFunc("GET /runs/{id}/log/stream", server.logStream)
@@ -210,6 +212,8 @@ type pageData struct {
 	Status *service.Status
 
 	Containers []service.HostContainers
+	Service    string
+	Tail       string
 
 	Runs     []*state.Deployment
 	Project  string

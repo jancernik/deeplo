@@ -32,6 +32,14 @@ type fakeOps struct {
 	reload       func(context.Context) error
 	deploy       func(context.Context, string, string, bool) ([]engine.QueuedRun, error)
 	subscribe    func(int) *events.Subscription
+	logs         func(context.Context, service.LogsRequest, io.Writer) error
+}
+
+func (ops *fakeOps) Logs(ctx context.Context, request service.LogsRequest, w io.Writer) error {
+	if ops.logs != nil {
+		return ops.logs(ctx, request, w)
+	}
+	return ops.Service.Logs(ctx, request, w)
 }
 
 func (ops *fakeOps) Subscribe(buffer int) *events.Subscription {

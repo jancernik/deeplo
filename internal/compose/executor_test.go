@@ -937,6 +937,48 @@ func (conn *sequenceConn) Run(ctx context.Context, command string) (string, stri
 	return output, "", err
 }
 
+// Logs
+
+func TestLogs_BuildsCommand(t *testing.T) {
+	for _, tc := range []struct {
+		options compose.LogsOptions
+		suffix  string
+	}{
+		{compose.LogsOptions{}, " logs --no-color"},
+		{compose.LogsOptions{Tail: "100"}, " logs --no-color --tail '100'"},
+		{compose.LogsOptions{Tail: "all", Follow: true, Services: []string{"web", "db"}}, " logs --no-color --tail 'all' --follow -- 'web' 'db'"},
+	} {
+		conn := &mockConn{}
+		var output strings.Builder
+		if err := newExec(t, conn, "/srv/apps/myapp").Logs(context.Background(), []string{"compose.yaml"}, tc.options, &output); err != nil {
+			t.Fatalf("%+v: %v", tc.options, err)
+		}
+		want := "cd '/srv/apps/myapp' && docker compose --project-name 'myapp' -f 'compose.yaml'" + tc.suffix
+		if len(conn.runLog) != 1 || conn.runLog[0] != want {
+			t.Errorf("%+v:\n got  %q\n want %q", tc.options, conn.runLog, want)
+		}
+	}
+}
+
+func TestLogs_StreamsStdoutAndStderr(t *testing.T) {
+	conn := &streamConn{mockConn: &mockConn{responders: []responder{
+		{match: " logs ", stdout: "web-1  | line\n", stderr: "no such service: wbe\n", err: fmt.Errorf("exit status 1")},
+	}}}
+	executor := compose.NewExecutor(conn, "/srv/apps/myapp", "myapp", slog.Default())
+	var output strings.Builder
+	err := executor.Logs(context.Background(), []string{"compose.yaml"}, compose.LogsOptions{}, &output)
+	if output.String() != "web-1  | line\nno such service: wbe\n" {
+		t.Errorf("output = %q, want stdout then stderr", output.String())
+	}
+	// The output already shows stderr, so the error does not repeat it.
+	if err == nil || err.Error() != "compose logs: exit status 1" {
+		t.Errorf("err = %v", err)
+	}
+	if len(conn.streamed) != 1 {
+		t.Errorf("logs must stream, streamed %q", conn.streamed)
+	}
+}
+
 // Runtime check
 
 func TestDeploy_RuntimeCheckCoversOnlyActiveServices(t *testing.T) {

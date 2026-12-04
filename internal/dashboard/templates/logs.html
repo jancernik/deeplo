@@ -1,0 +1,11 @@
+{{define "content"}}<h1>Logs</h1>
+<p class="muted">{{with .Service}}{{.}} in {{end}}{{.Project}}{{with .Host}} on {{.}}{{end}}, the last {{.Tail}} lines of each container.</p>
+<form class="filters" method="get" action="/logs">
+<input type="hidden" name="project" value="{{.Project}}">
+{{with .Host}}<input type="hidden" name="host" value="{{.}}">
+{{end}}{{with .Service}}<input type="hidden" name="service" value="{{.}}">
+{{end}}<button type="submit">Refresh</button>
+</form>
+{{with .Error}}<p class="error">{{.}}</p>
+{{end}}<pre class="log">{{if .Log}}{{.Log}}{{else}}No log output.{{end}}</pre>
+{{end}}

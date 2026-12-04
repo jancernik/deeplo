@@ -10,6 +10,7 @@ description: Every deeplo command, grouped by function.
 | ---------------- | ------------------------------------------------------- |
 | `deeplo deploys` | Inspect deployment state, containers, history, and logs |
 | `deeplo health`  | Show service health                                     |
+| `deeplo logs`    | Print the container logs of a project                   |
 | `deeplo version` | Print the deeplo version                                |
 
 ### `deeplo deploys`
@@ -81,6 +82,22 @@ deeplo health
 ```
 
 Exit code `0` means the native service is running or the daemon socket is reachable.
+
+### `deeplo logs`
+
+Print the container logs of a project, from `docker compose logs` on its host. Name services to print only theirs.
+
+```bash
+deeplo logs <project> [service...] [flags]
+```
+
+| Flag             | Default | Description                                                    |
+| ---------------- | ------- | -------------------------------------------------------------- |
+| `--host`         | -       | Host to read from. Required when the project has several hosts |
+| `-n`, `--tail`   | `100`   | Lines to show from the end of each container's log, or `all`   |
+| `-f`, `--follow` | `false` | Keep printing new log lines until interrupted                  |
+
+For the log of a deploy run, use `deeplo deploys logs <run-id>`.
 
 ### `deeplo version`
 

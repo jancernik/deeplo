@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/config"
@@ -24,12 +25,16 @@ type fakeDialer struct {
 	run      func(address, command string) (string, string, error)
 	dials    []ssh.DialConfig
 	commands []string
+	// Deadline of each dial context, zero when it has none.
+	deadlines []time.Time
 }
 
-func (dialer *fakeDialer) Dial(_ context.Context, dialConfig ssh.DialConfig) (ssh.Connection, error) {
+func (dialer *fakeDialer) Dial(ctx context.Context, dialConfig ssh.DialConfig) (ssh.Connection, error) {
 	dialer.mutex.Lock()
 	defer dialer.mutex.Unlock()
 	dialer.dials = append(dialer.dials, dialConfig)
+	deadline, _ := ctx.Deadline()
+	dialer.deadlines = append(dialer.deadlines, deadline)
 	if err := dialer.dialErr[dialConfig.Address]; err != nil {
 		return nil, err
 	}

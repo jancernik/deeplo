@@ -16,6 +16,8 @@ package compose_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -271,6 +273,84 @@ func TestDeployIntegration_PullReportsImageChanges(t *testing.T) {
 	if len(moved.Changed) != 1 || moved.Changed[0].From == "" || moved.Changed[0].From == moved.Changed[0].To ||
 		moved.Changed[0].Image != "deeplo-itest-moving:latest" {
 		t.Errorf("moved tag should report the container's image change, got %+v", moved.Changed)
+	}
+}
+
+// Container logs stream per service, and a follow ends when its context does.
+func TestLogsIntegration(t *testing.T) {
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+
+	executor := compose.NewExecutor(conn, t.TempDir(), "itest-logs", slog.Default())
+	composeFile := filepath.Join(t.TempDir(), "compose.yaml")
+	const composeYAML = `services:
+  talk:
+    image: busybox:latest
+    command: ["sh", "-c", "echo hello from talk; sleep 300"]
+  other:
+    image: busybox:latest
+    command: ["sh", "-c", "echo hello from other; sleep 300"]
+`
+	if err := os.WriteFile(composeFile, []byte(composeYAML), 0644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	bundle := &compose.Bundle{Files: []compose.BundleFile{{LocalPath: composeFile, RemoteName: "compose.yaml"}}}
+	files := []string{"compose.yaml"}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := executor.Down(cleanCtx, files); err != nil {
+			t.Logf("compose down (cleanup): %v", err)
+		}
+	})
+	deployCtx, deployCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer deployCancel()
+	if _, err := executor.Deploy(deployCtx, bundle, compose.DeployOptions{ComposeFiles: files}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+
+	var output strings.Builder
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(output.String(), "hello from talk") && time.Now().Before(deadline) {
+		output.Reset()
+		if err := executor.Logs(context.Background(), files, compose.LogsOptions{Services: []string{"talk"}, Tail: "all"}, &output); err != nil {
+			t.Fatalf("Logs: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(output.String(), "talk-1  | hello from talk") || strings.Contains(output.String(), "other") {
+		t.Fatalf("logs of talk = %q", output.String())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- executor.Logs(ctx, files, compose.LogsOptions{Follow: true}, writer)
+		_ = writer.Close()
+	}()
+	firstLine := make([]byte, 256)
+	if _, err := reader.Read(firstLine); err != nil {
+		t.Fatalf("read followed logs: %v", err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	select {
+	case err := <-done:
+		t.Fatalf("follow ended before cancel: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("follow ended with %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("follow did not end after cancel")
 	}
 }
 

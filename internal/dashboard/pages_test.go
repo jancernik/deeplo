@@ -287,10 +287,10 @@ func TestContainers(t *testing.T) {
 	mustContain(t, body,
 		`<a href="/containers" aria-current="page">Containers</a>`,
 		`<h2>vm-1</h2>`, `<h2>vm-2</h2>`,
-		`<td data-label="Service">app</td>`+"\n"+`<td data-label="State"><span class="badge badge-success">running</span></td>`,
-		`<td data-label="Service">migrate</td>`+"\n"+`<td data-label="State"><span class="badge badge-skipped">exited</span></td>`,
-		`<td data-label="Service">worker</td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">exited</span></td>`,
-		`<td data-label="Service">cache</td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">unhealthy</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=app">app</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-success">running</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=migrate">migrate</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-skipped">exited</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=worker">worker</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">exited</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=cache">cache</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">unhealthy</span></td>`,
 		`<td class="wide" data-label="Image"><code>nginx:1.27</code></td>`,
 		`Up 2 minutes (healthy)`,
 		`<td data-label="Project">api</td>`+"\n"+`<td class="wide muted" colspan="4">No containers</td>`,
@@ -318,5 +318,65 @@ func TestContainersBoundsSlowHosts(t *testing.T) {
 	}
 	if hostRequestTimeout >= fixture.server.httpServer.WriteTimeout {
 		t.Errorf("containers timeout %v must stay under the write timeout %v", hostRequestTimeout, fixture.server.httpServer.WriteTimeout)
+	}
+}
+
+func TestLogs(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.config.Projects = append(fixture.config.Projects,
+		config.Project{Name: "api", Repo: "infra", RepoSubdir: "api", Targets: []string{"vm-1", "vm-2"}})
+	fixture.config.ApplyDefaults()
+	var commands []string
+	fixture.hostRun = func(address, command string) (string, error) {
+		commands = append(commands, address+": "+command)
+		if strings.Contains(command, "'worker'") {
+			return "worker-1  | <boom>\n", errors.New("exit status 1")
+		}
+		return "app-1  | listening on :80\n", nil
+	}
+
+	resp, body := fixture.get(t, "/logs?project=web&service=app")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	mustContain(t, body,
+		`<a href="/containers" aria-current="page">Containers</a>`,
+		`app in web, the last 200 lines of each container.`,
+		`<pre class="log">app-1  | listening on :80`,
+		`<input type="hidden" name="service" value="app">`,
+	)
+	if len(commands) != 1 || !strings.HasPrefix(commands[0], "10.0.0.1: ") ||
+		!strings.HasSuffix(commands[0], " logs --no-color --tail '200' -- 'app'") {
+		t.Errorf("commands = %q", commands)
+	}
+
+	resp, body = fixture.get(t, "/logs?project=web&host=vm-1&service=worker")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `<p class="error">compose logs: exit status 1`) ||
+		!strings.Contains(body, "worker-1  | &lt;boom&gt;") {
+		t.Errorf("failed logs keep their output and show the error: %d\n%s", resp.StatusCode, body)
+	}
+
+	for target, message := range map[string]string{
+		"/logs":                          "No project given.",
+		"/logs?project=nope":             `project &#34;nope&#34; not found`,
+		"/logs?project=api":              `project &#34;api&#34; runs on several hosts (vm-1, vm-2), choose one`,
+		"/logs?project=web&service=-all": `invalid service name &#34;-all&#34;`,
+	} {
+		resp, body := fixture.get(t, target)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, message) {
+			t.Errorf("%s: %d, want 400 with %q\n%s", target, resp.StatusCode, message, body)
+		}
+	}
+}
+
+func TestLogsBoundsSlowHosts(t *testing.T) {
+	fixture := newFixture(t)
+	var deadline time.Time
+	fixture.dialHook = func(ctx context.Context) { deadline, _ = ctx.Deadline() }
+	fixture.hostRun = func(string, string) (string, error) { return "", nil }
+	start := time.Now()
+	fixture.get(t, "/logs?project=web")
+	if deadline.IsZero() || deadline.Sub(start) > hostRequestTimeout+time.Second {
+		t.Errorf("logs deadline = %v after start, want at most %v", deadline.Sub(start), hostRequestTimeout)
 	}
 }

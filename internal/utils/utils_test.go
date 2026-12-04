@@ -159,3 +159,15 @@ func TestAtomicWrite_MissingDirFails(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestTailBufferKeepsTheEnd(t *testing.T) {
+	buffer := &TailBuffer{Limit: 5}
+	for _, chunk := range []string{"abc", "defg", "h"} {
+		if n, err := buffer.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", chunk, n, err)
+		}
+	}
+	if got := buffer.String(); got != "defgh" {
+		t.Errorf("String() = %q, want defgh", got)
+	}
+}

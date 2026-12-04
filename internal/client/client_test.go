@@ -234,3 +234,70 @@ func TestFollowRunLog(t *testing.T) {
 		t.Errorf("missing run: err=%v", err)
 	}
 }
+
+func TestLogs_EncodesQueryAndCopiesOutput(t *testing.T) {
+	var got url.Values
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		w.Header().Set("Trailer", api.LogsStatusTrailer)
+		_, _ = w.Write([]byte("web-1  | ready\n"))
+		w.Header().Set(api.LogsStatusTrailer, "ok")
+	})
+	client := startServer(t, mux)
+
+	var output strings.Builder
+	err := client.Logs(context.Background(), "a&b", LogsOptions{Host: "vm 1", Services: []string{"app", "db"}, Tail: "20", Follow: true}, &output)
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+	if output.String() != "web-1  | ready\n" {
+		t.Errorf("output = %q", output.String())
+	}
+	want := url.Values{"project": {"a&b"}, "host": {"vm 1"}, "service": {"app", "db"}, "tail": {"20"}, "follow": {"true"}}
+	if got.Encode() != want.Encode() {
+		t.Errorf("query = %v, want %v", got, want)
+	}
+
+	if err := client.Logs(context.Background(), "web", LogsOptions{}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if got.Encode() != "project=web" {
+		t.Errorf("empty options should send only the project, got %v", got)
+	}
+}
+
+func TestLogs_Errors(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("project") {
+		case "bad":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": `project "bad" not found`})
+		case "late":
+			w.Header().Set("Trailer", api.LogsStatusTrailer)
+			_, _ = w.Write([]byte("partial\n"))
+			w.Header().Set(api.LogsStatusTrailer, "compose logs: exit status 1")
+		case "cut":
+			_, _ = w.Write([]byte("partial\n"))
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	})
+	client := startServer(t, mux)
+
+	var output strings.Builder
+	if err := client.Logs(context.Background(), "bad", LogsOptions{}, &output); err == nil || err.Error() != `project "bad" not found` {
+		t.Errorf("request error = %v", err)
+	}
+	if err := client.Logs(context.Background(), "late", LogsOptions{}, &output); err == nil || err.Error() != "compose logs: exit status 1" || output.String() != "partial\n" {
+		t.Errorf("late error = %v, output %q", err, output.String())
+	}
+	if err := client.Logs(context.Background(), "cut", LogsOptions{}, &output); err == nil || !strings.Contains(err.Error(), "ended early") {
+		t.Errorf("cut stream error = %v", err)
+	}
+	if err := client.Logs(context.Background(), "other", LogsOptions{}, &output); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Errorf("status error = %v", err)
+	}
+}

@@ -43,6 +43,12 @@ type ContainerImage struct {
 	Tag           string `json:"Tag"`
 }
 
+type LogsOptions struct {
+	Services []string // all services when empty
+	Tail     string   // lines per container: "all" or a number, all when empty
+	Follow   bool
+}
+
 // One row from `docker compose ps --format json`.
 type ServiceStatus struct {
 	ID         string      `json:"ID"`

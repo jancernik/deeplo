@@ -112,6 +112,58 @@ func (client *Client) FollowRunLog(ctx context.Context, id string, w io.Writer) 
 	return status, nil
 }
 
+// Selects the container logs of a project. See service.LogsRequest.
+type LogsOptions struct {
+	Host     string
+	Services []string
+	Tail     string
+	Follow   bool
+}
+
+// Copies the container logs of project to w as they arrive. Fails if the stream
+// ends without a status, as when the daemon stops.
+func (client *Client) Logs(ctx context.Context, project string, options LogsOptions, w io.Writer) error {
+	query := url.Values{"project": {project}}
+	if options.Host != "" {
+		query.Set("host", options.Host)
+	}
+	for _, service := range options.Services {
+		query.Add("service", service)
+	}
+	if options.Tail != "" {
+		query.Set("tail", options.Tail)
+	}
+	if options.Follow {
+		query.Set("follow", "true")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://deeplo"+withQuery("/api/v1/logs", query), nil)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	resp, err := client.streamClient.Do(req)
+	if err != nil {
+		return client.dialErr(err)
+	}
+	defer client.closeBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		if message := errorMessage(resp); message != "" {
+			return fmt.Errorf("%s", message)
+		}
+		return fmt.Errorf("server error: %s", resp.Status)
+	}
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		return fmt.Errorf("read logs: %w", err)
+	}
+	switch status := resp.Trailer.Get(api.LogsStatusTrailer); status {
+	case "ok":
+		return nil
+	case "":
+		return fmt.Errorf("log stream ended early, the daemon may have stopped")
+	default:
+		return fmt.Errorf("%s", status)
+	}
+}
+
 func runLogPath(id string) string {
 	return "/api/v1/runs/" + url.PathEscape(id) + "/log"
 }

@@ -32,6 +32,7 @@ type Operations interface {
 	Probe(ctx context.Context) []service.HostProbe
 	Reload(ctx context.Context) error
 	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
+	Logs(ctx context.Context, request service.LogsRequest, w io.Writer) error
 }
 
 type Config struct {
@@ -67,6 +68,7 @@ func New(serverConfig Config) *Server {
 	mux.HandleFunc("POST /api/v1/probe", server.handleProbe)
 	mux.HandleFunc("POST /api/v1/reload", server.handleReload)
 	mux.HandleFunc("POST /api/v1/deploy", server.handleDeploy)
+	mux.HandleFunc("GET /api/v1/logs", server.handleLogs)
 
 	server.httpServer = &http.Server{
 		Handler:      mux,

@@ -292,6 +292,37 @@ func changedImages(before, after map[string]ContainerImage) []ImageChange {
 	return changes
 }
 
+// Writes the output of `docker compose logs` to output as it arrives, stderr included.
+func (executor *Executor) Logs(ctx context.Context, composeFiles []string, options LogsOptions, output io.Writer) error {
+	args := []string{"--no-color"}
+	if options.Tail != "" {
+		args = append(args, "--tail", shellQuote(options.Tail))
+	}
+	if options.Follow {
+		args = append(args, "--follow")
+	}
+	if len(options.Services) > 0 {
+		args = append(args, "--")
+		for _, service := range options.Services {
+			args = append(args, shellQuote(service))
+		}
+	}
+	command := executor.buildCommand(executor.remoteDir, composeFiles, "logs", args...)
+	var err error
+	if streamer, canStream := executor.connection.(ssh.Streamer); canStream {
+		shared := &lockedWriter{writer: output}
+		err = streamer.Stream(ctx, command, shared, shared)
+	} else {
+		var stdout, stderr string
+		stdout, stderr, err = executor.connection.Run(ctx, command)
+		_, _ = io.WriteString(output, stdout+stderr)
+	}
+	if err != nil {
+		return fmt.Errorf("compose logs: %w", err)
+	}
+	return nil
+}
+
 // Runs `docker compose down --remove-orphans` to stop and remove containers.
 func (executor *Executor) Down(ctx context.Context, composeFiles []string) error {
 	command := executor.buildCommand(executor.remoteDir, composeFiles, "down", "--remove-orphans")

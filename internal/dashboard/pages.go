@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jancernik/deeplo/internal/runlog"
+	"github.com/jancernik/deeplo/internal/service"
+	"github.com/jancernik/deeplo/internal/utils"
 )
 
 const runsPageLimit = 100
@@ -32,6 +34,41 @@ func (server *Server) containers(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	hosts := server.config.Operations.Containers(ctx)
 	server.render(w, r, http.StatusOK, "containers", pageData{Title: "Containers", Nav: "containers", Containers: hosts})
+}
+
+const (
+	logsTail     = "200"
+	logsMaxBytes = 1 << 20
+)
+
+// Shows the end of a project's container logs, of one service when given.
+func (server *Server) logs(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	request := service.LogsRequest{Project: query.Get("project"), Host: query.Get("host"), Tail: logsTail}
+	if name := query.Get("service"); name != "" {
+		request.Services = []string{name}
+	}
+	data := pageData{Title: "Logs", Nav: "containers", Project: request.Project, Host: request.Host, Service: query.Get("service"), Tail: logsTail}
+	if request.Project == "" {
+		data.Error = "No project given."
+		server.render(w, r, http.StatusBadRequest, "logs", data)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), hostRequestTimeout)
+	defer cancel()
+	output := &utils.TailBuffer{Limit: logsMaxBytes}
+	err := server.config.Operations.Logs(ctx, request, output)
+	data.Log = output.String()
+	status := http.StatusOK
+	if err != nil {
+		data.Error = err.Error()
+		var requestErr *service.RequestError
+		if errors.As(err, &requestErr) {
+			status = http.StatusBadRequest
+		}
+	}
+	server.render(w, r, status, "logs", data)
 }
 
 func (server *Server) runs(w http.ResponseWriter, r *http.Request) {
