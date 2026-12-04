@@ -1,6 +1,10 @@
 package compose
 
-import "io"
+import (
+	"fmt"
+	"io"
+	"strings"
+)
 
 type DeployOptions struct {
 	ComposeFiles []string
@@ -32,4 +36,22 @@ type Publisher struct {
 	TargetPort    int    `json:"TargetPort"`
 	PublishedPort int    `json:"PublishedPort"`
 	Protocol      string `json:"Protocol"`
+}
+
+// Returns why the container counts as failed, or "" when it runs or exited with code 0.
+func (service ServiceStatus) Problem() string {
+	switch {
+	case strings.EqualFold(service.State, "running"):
+		if strings.EqualFold(service.Health, "unhealthy") {
+			return "is unhealthy"
+		}
+		return ""
+	case strings.EqualFold(service.State, "exited"):
+		if service.ExitCode == 0 {
+			return ""
+		}
+		return fmt.Sprintf("exited with code %d", service.ExitCode)
+	default:
+		return fmt.Sprintf("is in state %q (expected running)", service.State)
+	}
 }

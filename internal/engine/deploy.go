@@ -268,17 +268,24 @@ func runDeploy(
 	})
 	composeOutput.end()
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "runtime check:") {
+		switch {
+		case strings.HasPrefix(err.Error(), "preflight:"):
+			runLog.Logf("FAILED: docker compose config, the host was not changed")
+		case strings.HasPrefix(err.Error(), "runtime check:"):
 			runLog.Println("")
 			runLog.Logf("FAILED: runtime verification")
 			if result != nil && len(result.Services) > 0 {
 				runLog.Println("")
 				runLog.Println("--- Service states ---")
 				for _, svc := range result.Services {
-					runLog.Println("  " + svc.Service + ": " + svc.State)
+					state := svc.State
+					if svc.Status != "" {
+						state = svc.Status
+					}
+					runLog.Println("  " + svc.Service + ": " + state)
 				}
 			}
-		} else {
+		default:
 			runLog.Logf("FAILED: docker compose up")
 		}
 		runLog.Println("")

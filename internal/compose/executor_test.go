@@ -2,6 +2,7 @@ package compose_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,10 +11,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/ssh"
 )
+
+func TestMain(m *testing.M) {
+	compose.RuntimeSettle = 0
+	os.Exit(m.Run())
+}
 
 // mock ssh.Connection
 
@@ -137,6 +144,41 @@ func TestPs_ParsesJSON(t *testing.T) {
 	}
 }
 
+func TestPs_IncludesStoppedContainers(t *testing.T) {
+	conn := &mockConn{}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	if _, err := executor.Ps(context.Background(), []string{"compose.yaml"}); err != nil {
+		t.Fatalf("Ps: %v", err)
+	}
+	if len(conn.runLog) != 1 || !strings.Contains(conn.runLog[0], " ps --all ") {
+		t.Errorf("ps must list stopped containers, got: %v", conn.runLog)
+	}
+}
+
+func TestServiceStatusProblem(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  compose.ServiceStatus
+		problem string
+	}{
+		{"running", compose.ServiceStatus{State: "running"}, ""},
+		{"running healthy", compose.ServiceStatus{State: "running", Health: "healthy"}, ""},
+		{"running starting", compose.ServiceStatus{State: "running", Health: "starting"}, ""},
+		{"running unhealthy", compose.ServiceStatus{State: "running", Health: "unhealthy"}, "is unhealthy"},
+		{"completed", compose.ServiceStatus{State: "exited", ExitCode: 0}, ""},
+		{"crashed", compose.ServiceStatus{State: "exited", ExitCode: 137}, "exited with code 137"},
+		{"restarting", compose.ServiceStatus{State: "restarting", ExitCode: 1}, `is in state "restarting" (expected running)`},
+		{"created", compose.ServiceStatus{State: "created"}, `is in state "created" (expected running)`},
+		{"dead", compose.ServiceStatus{State: "dead"}, `is in state "dead" (expected running)`},
+		{"paused", compose.ServiceStatus{State: "paused"}, `is in state "paused" (expected running)`},
+	}
+	for _, testCase := range cases {
+		if got := testCase.status.Problem(); got != testCase.problem {
+			t.Errorf("%s: Problem() = %q, want %q", testCase.name, got, testCase.problem)
+		}
+	}
+}
+
 func TestPs_EmptyReturnsNil(t *testing.T) {
 	for _, out := range []string{"", "[]", "null"} {
 		conn := &mockConn{responders: []responder{{match: "ps", stdout: out}}}
@@ -189,7 +231,7 @@ func TestDeploy_HappyPath(t *testing.T) {
 }
 
 func TestDeploy_RuntimeCheckFailure_ExitedContainer(t *testing.T) {
-	psJSON := `{"Name":"app-web-1","Service":"web","State":"exited","Status":"Exited (1) 2 seconds ago"}`
+	psJSON := `{"Name":"app-web-1","Service":"web","State":"exited","Status":"Exited (1) 2 seconds ago","ExitCode":1}`
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
@@ -213,6 +255,54 @@ func TestDeploy_RuntimeCheckFailure_ExitedContainer(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exited") {
 		t.Errorf("error should mention the bad state: %v", err)
+	}
+}
+
+func TestDeploy_RuntimeCheck_CompletedOneShotPasses(t *testing.T) {
+	psJSON := `{"Service":"migrate","State":"exited","Status":"Exited (0) 1 second ago","ExitCode":0}
+{"Service":"web","State":"running","Status":"Up 2 seconds"}`
+	conn := &mockConn{
+		responders: []responder{
+			{match: "mkdir"},
+			{match: "config", stdout: "services: {}\n"},
+			{match: "mv"},
+			{match: "rm -rf"},
+			{match: "up", stdout: ""},
+			{match: "ps", stdout: psJSON},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	opts := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+
+	result, err := executor.Deploy(context.Background(), bundle, opts)
+	if err != nil {
+		t.Fatalf("a service that exited 0 must pass the runtime check: %v", err)
+	}
+	if len(result.Services) != 2 {
+		t.Errorf("services: got %d, want 2", len(result.Services))
+	}
+}
+
+func TestDeploy_RuntimeCheckFailure_UnhealthyContainer(t *testing.T) {
+	psJSON := `{"Service":"web","State":"running","Health":"unhealthy","Status":"Up 5 seconds (unhealthy)"}`
+	conn := &mockConn{
+		responders: []responder{
+			{match: "mkdir"},
+			{match: "config", stdout: "services: {}\n"},
+			{match: "mv"},
+			{match: "rm -rf"},
+			{match: "up", stdout: ""},
+			{match: "ps", stdout: psJSON},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	opts := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+
+	_, err := executor.Deploy(context.Background(), bundle, opts)
+	if err == nil || !strings.Contains(err.Error(), `runtime check: service "web" is unhealthy`) {
+		t.Fatalf("expected unhealthy runtime check failure, got: %v", err)
 	}
 }
 
@@ -268,7 +358,7 @@ func TestDeploy_RuntimeCheckFailure_PsError(t *testing.T) {
 func TestDeploy_RuntimeCheckFailure_ReturnsPartialResult(t *testing.T) {
 	// Even on runtime check failure the result with service states is returned
 	// so the caller can log which services are in a bad state.
-	psJSON := `{"Name":"app-web-1","Service":"web","State":"exited","Status":"Exited (1)"}`
+	psJSON := `{"Name":"app-web-1","Service":"web","State":"exited","Status":"Exited (1)","ExitCode":1}`
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
@@ -659,5 +749,99 @@ func TestDeploy_ComposeUpOutput(t *testing.T) {
 				t.Errorf("streamed commands = %q, want only compose up", streaming.streamed)
 			}
 		})
+	}
+}
+
+// Runtime check
+
+func commandIndex(t *testing.T, log []string, substring string) int {
+	t.Helper()
+	for index, command := range log {
+		if strings.Contains(command, substring) {
+			return index
+		}
+	}
+	t.Fatalf("no command contains %q: %v", substring, log)
+	return -1
+}
+
+func TestDeploy_RuntimeCheckCoversOnlyActiveServices(t *testing.T) {
+	conn := &mockConn{
+		responders: []responder{
+			{match: " config --services", stdout: "web\nworker\n"},
+			{match: " config", stdout: "services: {}\n"},
+			{match: " ps ", stdout: `{"Service":"web","State":"running"}`},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	services := commandIndex(t, conn.runLog, " config --services")
+	ps := commandIndex(t, conn.runLog, " ps ")
+	if services > ps || !strings.HasPrefix(conn.runLog[services], "cd '/srv/apps/myapp' && ") {
+		t.Errorf("active services must be listed in the live dir before ps: %v", conn.runLog)
+	}
+	if !strings.HasSuffix(conn.runLog[ps], " ps --all --format json -- 'web' 'worker'") {
+		t.Errorf("ps must be limited to the active services: %s", conn.runLog[ps])
+	}
+}
+
+func TestDeploy_RuntimeCheckWithoutActiveServicesSkipsPs(t *testing.T) {
+	conn := &mockConn{
+		responders: []responder{
+			{match: " config --services", stdout: "\n"},
+			{match: " config", stdout: "services: {}\n"},
+			{match: " ps ", stdout: `{"Service":"tool","State":"exited","ExitCode":4}`},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	for _, command := range conn.runLog {
+		if strings.Contains(command, " ps ") {
+			t.Errorf("ps without services lists every container, ran %q", command)
+		}
+	}
+}
+
+func TestDeploy_RuntimeCheckServicesFailure(t *testing.T) {
+	conn := &mockConn{
+		responders: []responder{
+			{match: " config --services", stderr: "boom", err: fmt.Errorf("exit 1")},
+			{match: " config", stdout: "services: {}\n"},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err == nil || !strings.HasPrefix(err.Error(), "runtime check: compose config --services: ") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDeploy_RuntimeCheckWaitsForContainersToSettle(t *testing.T) {
+	compose.RuntimeSettle = 100 * time.Millisecond
+	t.Cleanup(func() { compose.RuntimeSettle = 0 })
+	executor := newExec(t, &mockConn{responders: []responder{{match: " config", stdout: "web\n"}}}, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+
+	start := time.Now()
+	if _, err := executor.Deploy(context.Background(), bundle, options); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < compose.RuntimeSettle {
+		t.Errorf("runtime check ran after %v, want at least %v", elapsed, compose.RuntimeSettle)
+	}
+
+	compose.RuntimeSettle = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := executor.Deploy(ctx, bundle, options); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a cancelled deploy must stop waiting, got %v", err)
 	}
 }

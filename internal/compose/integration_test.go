@@ -143,3 +143,116 @@ func TestDeployIntegration(t *testing.T) {
 	}
 
 }
+
+// A service that exits 0 passes the runtime check, one that exits with an error fails it.
+const exitingComposeYAML = `services:
+  svc:
+    image: busybox:latest
+    command: ["sleep", "300"]
+  once:
+    image: busybox:latest
+    command: ["true"]
+  crash:
+    image: busybox:latest
+    command: ["sh", "-c", "exit 3"]
+`
+
+// Uses the production RuntimeSettle, so crashing containers exit before the check.
+func withRuntimeSettle(t *testing.T) {
+	t.Helper()
+	compose.RuntimeSettle = 3 * time.Second
+	t.Cleanup(func() { compose.RuntimeSettle = 0 })
+}
+
+func TestDeployIntegration_RuntimeCheckSeesStoppedContainers(t *testing.T) {
+	withRuntimeSettle(t)
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+
+	executor := compose.NewExecutor(conn, t.TempDir(), "itest-exit", slog.Default())
+	composeFile := filepath.Join(t.TempDir(), "compose.yaml")
+	if err := os.WriteFile(composeFile, []byte(exitingComposeYAML), 0644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	bundle := &compose.Bundle{Files: []compose.BundleFile{{LocalPath: composeFile, RemoteName: "compose.yaml"}}}
+	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := executor.Down(cleanCtx, options.ComposeFiles); err != nil {
+			t.Logf("compose down (cleanup): %v", err)
+		}
+	})
+
+	deployCtx, deployCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer deployCancel()
+	result, err := executor.Deploy(deployCtx, bundle, options)
+	if err == nil || !strings.Contains(err.Error(), `service "crash" exited with code 3`) {
+		t.Fatalf("expected the crashed service to fail the runtime check, got: %v", err)
+	}
+	if result == nil {
+		t.Fatal("expected the observed services with the runtime check failure")
+	}
+	for _, service := range result.Services {
+		if service.Service == "once" && service.Problem() != "" {
+			t.Errorf("completed one-shot service reported as a problem: %s", service.Problem())
+		}
+	}
+}
+
+// A stopped container of an inactive profile, left by a manual run, does not fail deploys.
+func TestDeployIntegration_RuntimeCheckIgnoresInactiveProfiles(t *testing.T) {
+	withRuntimeSettle(t)
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+
+	projectDir := t.TempDir()
+	executor := compose.NewExecutor(conn, projectDir, "itest-profile", slog.Default())
+	composeFile := filepath.Join(t.TempDir(), "compose.yaml")
+	const composeYAML = `services:
+  svc:
+    image: busybox:latest
+    command: ["sleep", "300"]
+  tool:
+    image: busybox:latest
+    command: ["sh", "-c", "exit 4"]
+    profiles: ["tools"]
+`
+	if err := os.WriteFile(composeFile, []byte(composeYAML), 0644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	bundle := &compose.Bundle{Files: []compose.BundleFile{{LocalPath: composeFile, RemoteName: "compose.yaml"}}}
+	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		_, _, _ = conn.Run(cleanCtx, "cd '"+projectDir+"' && docker compose --project-name itest-profile --profile tools down --remove-orphans") //nolint:errcheck
+	})
+
+	deploy := func() error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_, err := executor.Deploy(ctx, bundle, options)
+		return err
+	}
+	if err := deploy(); err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	runCtx, runCancel := context.WithTimeout(context.Background(), time.Minute)
+	defer runCancel()
+	if _, stderr, err := conn.Run(runCtx, "cd '"+projectDir+"' && docker compose --project-name itest-profile --profile tools up -d tool && sleep 1"); err != nil {
+		t.Fatalf("run tool: %v %s", err, stderr)
+	}
+	if err := deploy(); err != nil {
+		t.Errorf("a stopped container of an inactive profile failed the deploy: %v", err)
+	}
+}

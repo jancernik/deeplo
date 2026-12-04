@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jancernik/deeplo/internal/ssh"
 )
@@ -113,18 +114,41 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 	}
 
 	executor.logger.Debug("verifying runtime state", "dir", executor.remoteDir)
-	services, psErr := executor.Ps(ctx, options.ComposeFiles)
+	services, psErr := executor.runtimeState(ctx, options.ComposeFiles)
 	result := &DeployResult{Services: services}
 	if psErr != nil {
 		return result, fmt.Errorf("runtime check: %w", psErr)
 	}
 	for _, service := range services {
-		if !strings.EqualFold(service.State, "running") {
-			return result, fmt.Errorf("runtime check: service %q is in state %q (expected running)", service.Service, service.State)
+		if problem := service.Problem(); problem != "" {
+			return result, fmt.Errorf("runtime check: service %q %s", service.Service, problem)
 		}
 	}
 
 	return result, nil
+}
+
+// Delay before the runtime check, so containers that crash on start have exited.
+var RuntimeSettle = 3 * time.Second
+
+// Lists the containers of the active services after RuntimeSettle. Containers of
+// inactive profiles come from manual runs and are not part of the deploy.
+func (executor *Executor) runtimeState(ctx context.Context, composeFiles []string) ([]ServiceStatus, error) {
+	select {
+	case <-time.After(RuntimeSettle):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	command := executor.buildCommand(executor.remoteDir, composeFiles, "config", "--services")
+	stdout, stderr, err := executor.connection.Run(ctx, command)
+	if err != nil {
+		return nil, fmt.Errorf("compose config --services: %w (stderr: %s)", err, strings.TrimSpace(stderr))
+	}
+	names := strings.Fields(stdout)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	return executor.ps(ctx, composeFiles, names...)
 }
 
 // Copies the command's output to output as it arrives, or after it exits when
@@ -156,9 +180,21 @@ func (locked *lockedWriter) Write(p []byte) (int, error) {
 	return locked.writer.Write(p)
 }
 
-// Runs `docker compose ps --format json` and returns the parsed service list.
+// Runs `docker compose ps --all --format json` and returns the parsed service list.
 func (executor *Executor) Ps(ctx context.Context, composeFiles []string) ([]ServiceStatus, error) {
-	command := executor.buildCommand(executor.remoteDir, composeFiles, "ps", "--format", "json")
+	return executor.ps(ctx, composeFiles)
+}
+
+// Lists the containers of the named services, or of all when none is given.
+func (executor *Executor) ps(ctx context.Context, composeFiles []string, names ...string) ([]ServiceStatus, error) {
+	args := []string{"--all", "--format", "json"}
+	if len(names) > 0 {
+		args = append(args, "--")
+		for _, name := range names {
+			args = append(args, shellQuote(name))
+		}
+	}
+	command := executor.buildCommand(executor.remoteDir, composeFiles, "ps", args...)
 	stdout, stderr, err := executor.connection.Run(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("compose ps: %w (stderr: %s)", err, strings.TrimSpace(stderr))

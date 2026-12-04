@@ -2,12 +2,19 @@ package engine_test
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/state"
 )
+
+func TestMain(m *testing.M) {
+	compose.RuntimeSettle = 0
+	os.Exit(m.Run())
+}
 
 func makeTestStore(t *testing.T) *state.FileStore {
 	t.Helper()

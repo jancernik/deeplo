@@ -8,8 +8,8 @@ description: Scope and tradeoffs.
 
 - **No build pipeline.** The daemon does not build artifacts, run test suites, manage approvals, or orchestrate release stages. It reacts to commits and runs Docker Compose on your hosts.
 
-- **No rollback system.** To roll back, deploy a prior commit or revert and push a new one. Failed deploys are recorded, but recovery is a new deploy.
+- **No rollback system.** To roll back, revert the change and push. Failed deploys are recorded, but recovery is a new deploy.
 
-- **Point-in-time verification only.** After deploy, the daemon checks `docker compose ps` once. It is not a monitoring system and does not redeploy when a container later becomes unhealthy.
+- **Point-in-time verification only.** After deploy, the daemon waits 3 seconds and checks `docker compose ps` once. Every container of the active services must be running, or have exited with code 0 like a one-shot migration. A container whose healthcheck already reports unhealthy fails the deploy. A container that fails after the check is not caught: the daemon is not a monitoring system and does not redeploy when a container later stops or becomes unhealthy.
 
 - **Compose project granularity.** Deploys run `docker compose up --force-recreate` for the project. The daemon does not decide which individual services changed.
