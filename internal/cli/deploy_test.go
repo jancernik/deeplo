@@ -52,6 +52,31 @@ func TestDeployWithHostFlag(t *testing.T) {
 	}
 }
 
+func TestDeployPullFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		pull string
+	}{
+		{[]string{"deploy", "web"}, ""},
+		{[]string{"deploy", "web", "--pull"}, "true"},
+	} {
+		var gotPull string
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/v1/deploy", func(w http.ResponseWriter, r *http.Request) {
+			gotPull = r.URL.Query().Get("pull")
+			w.WriteHeader(http.StatusAccepted)
+			json.NewEncoder(w).Encode(api.DeployResponse{Targets: []string{"web/vm-1"}}) //nolint:errcheck
+		})
+		withAdminSocket(t, startFakeDaemon(t, mux))
+		if _, _, err := runCmd(t, DeployCmd(), tc.args); err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if gotPull != tc.pull {
+			t.Errorf("%v: pull = %q, want %q", tc.args, gotPull, tc.pull)
+		}
+	}
+}
+
 func TestDeployProjectNotFound(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/deploy", func(w http.ResponseWriter, r *http.Request) {

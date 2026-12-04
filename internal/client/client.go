@@ -153,10 +153,13 @@ func (client *Client) Reload(ctx context.Context) (*api.ReloadResponse, error) {
 	return &resp, nil
 }
 
-func (client *Client) Deploy(ctx context.Context, project, host string) (*api.DeployResponse, error) {
+func (client *Client) Deploy(ctx context.Context, project, host string, pull bool) (*api.DeployResponse, error) {
 	query := url.Values{"project": {project}}
 	if host != "" {
 		query.Set("host", host)
+	}
+	if pull {
+		query.Set("pull", "true")
 	}
 	var resp api.DeployResponse
 	if err := client.post(ctx, withQuery("/api/v1/deploy", query), &resp); err != nil {

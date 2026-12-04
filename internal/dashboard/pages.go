@@ -93,12 +93,12 @@ func (server *Server) readLog(id string) (string, error) {
 
 func (server *Server) deploy(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	project, host := r.PostFormValue("project"), r.PostFormValue("host")
+	project, host, pull := r.PostFormValue("project"), r.PostFormValue("host"), r.PostFormValue("pull") == "true"
 	if project == "" {
 		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Deploy failed", Error: "No project given."})
 		return
 	}
-	runs, err := server.config.Operations.Deploy(r.Context(), project, host)
+	runs, err := server.config.Operations.Deploy(r.Context(), project, host, pull)
 	if err != nil {
 		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Deploy failed", Error: err.Error()})
 		return

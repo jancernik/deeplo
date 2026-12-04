@@ -221,6 +221,7 @@ th {
 tbody tr + tr td { border-top: 1px solid var(--border); }
 
 td form { margin: 0; }
+.actions { display: flex; gap: 6px; justify-content: flex-end; }
 td:last-child:has(form) { text-align: right; }
 
 .badge {
@@ -316,5 +317,5 @@ td:last-child:has(form) { text-align: right; }
   }
 
   td.wide { grid-column: 1 / -1; }
-  td.wide button { width: 100%; }
+  td.wide button { flex: 1; }
 }

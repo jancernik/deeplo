@@ -50,7 +50,7 @@ func TestDeploy_EncodesQueryValues(t *testing.T) {
 			})
 			client := startServer(t, mux)
 
-			if _, err := client.Deploy(context.Background(), name, name+"-host"); err != nil {
+			if _, err := client.Deploy(context.Background(), name, name+"-host", false); err != nil {
 				t.Fatalf("Deploy: %v", err)
 			}
 			if got.Get("project") != name {
@@ -75,11 +75,34 @@ func TestDeploy_OmitsEmptyHost(t *testing.T) {
 	})
 	client := startServer(t, mux)
 
-	if _, err := client.Deploy(context.Background(), "web", ""); err != nil {
+	if _, err := client.Deploy(context.Background(), "web", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := got["host"]; ok {
 		t.Errorf("host should be omitted when empty, got %v", got)
+	}
+}
+
+func TestDeploy_SendsPullOnlyWhenSet(t *testing.T) {
+	var got url.Values
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/deploy", func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		_ = json.NewEncoder(w).Encode(api.DeployResponse{})
+	})
+	client := startServer(t, mux)
+
+	if _, err := client.Deploy(context.Background(), "web", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("pull") != "true" {
+		t.Errorf("pull = %q, want true", got.Get("pull"))
+	}
+	if _, err := client.Deploy(context.Background(), "web", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["pull"]; ok {
+		t.Errorf("pull should be omitted when false, got %v", got)
 	}
 }
 

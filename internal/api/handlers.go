@@ -240,7 +240,15 @@ func (server *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	runs, err := server.config.Operations.Deploy(r.Context(), project, r.URL.Query().Get("host"))
+	pull := false
+	if value := r.URL.Query().Get("pull"); value != "" {
+		var err error
+		if pull, err = strconv.ParseBool(value); err != nil {
+			writeError(w, http.StatusBadRequest, "pull must be true or false")
+			return
+		}
+	}
+	runs, err := server.config.Operations.Deploy(r.Context(), project, r.URL.Query().Get("host"), pull)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

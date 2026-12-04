@@ -144,7 +144,7 @@ func TestDeployIntegration(t *testing.T) {
 
 }
 
-// A service that exits 0 passes the runtime check, one that exits with an error fails it.
+// exitingComposeYAML has a one-shot service that exits 0 and one that crashes.
 const exitingComposeYAML = `services:
   svc:
     image: busybox:latest
@@ -157,7 +157,7 @@ const exitingComposeYAML = `services:
     command: ["sh", "-c", "exit 3"]
 `
 
-// Uses the production RuntimeSettle, so crashing containers exit before the check.
+// withRuntimeSettle gives crashing containers the production time to exit before the check.
 func withRuntimeSettle(t *testing.T) {
 	t.Helper()
 	compose.RuntimeSettle = 3 * time.Second
@@ -201,6 +201,76 @@ func TestDeployIntegration_RuntimeCheckSeesStoppedContainers(t *testing.T) {
 		if service.Service == "once" && service.Problem() != "" {
 			t.Errorf("completed one-shot service reported as a problem: %s", service.Problem())
 		}
+	}
+}
+
+// movingTagComposeYAML uses a local tag that compose pull skips, so retagging it stands in
+// for a new release.
+const movingTagComposeYAML = `services:
+  svc:
+    image: deeplo-itest-moving:latest
+    pull_policy: never
+    command: ["sleep", "300"]
+`
+
+func TestDeployIntegration_PullReportsImageChanges(t *testing.T) {
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+	run := func(command string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if stdout, stderr, err := conn.Run(ctx, command); err != nil {
+			t.Fatalf("%s: %v\n%s%s", command, err, stdout, stderr)
+		}
+	}
+	run("docker pull -q busybox:latest && docker tag busybox:latest deeplo-itest-moving:latest")
+
+	executor := compose.NewExecutor(conn, t.TempDir(), "itest-pull", slog.Default())
+	composeFile := filepath.Join(t.TempDir(), "compose.yaml")
+	if err := os.WriteFile(composeFile, []byte(movingTagComposeYAML), 0644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	bundle := &compose.Bundle{Files: []compose.BundleFile{{LocalPath: composeFile, RemoteName: "compose.yaml"}}}
+	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Pull: true}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := executor.Down(cleanCtx, options.ComposeFiles); err != nil {
+			t.Logf("compose down (cleanup): %v", err)
+		}
+		_, _, _ = conn.Run(cleanCtx, "docker rmi deeplo-itest-moving:latest deeplo-itest-moving:next") //nolint:errcheck
+	})
+
+	deploy := func() *compose.ImageReport {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		result, err := executor.Deploy(ctx, bundle, options)
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		if result.Images == nil {
+			t.Fatal("pull deploy returned no image report")
+		}
+		return result.Images
+	}
+
+	if first := deploy(); len(first.Changed) != 1 || first.Changed[0].From != "" {
+		t.Errorf("first deploy should report one new container, got %+v", first.Changed)
+	}
+	if same := deploy(); len(same.Changed) != 0 {
+		t.Errorf("redeploy with the same image should report no change, got %+v", same.Changed)
+	}
+	run(`printf 'FROM busybox:latest\nLABEL deeplo.itest=next\n' | docker build -q -t deeplo-itest-moving:next - >/dev/null && docker tag deeplo-itest-moving:next deeplo-itest-moving:latest`)
+	moved := deploy()
+	if len(moved.Changed) != 1 || moved.Changed[0].From == "" || moved.Changed[0].From == moved.Changed[0].To ||
+		moved.Changed[0].Image != "deeplo-itest-moving:latest" {
+		t.Errorf("moved tag should report the container's image change, got %+v", moved.Changed)
 	}
 }
 

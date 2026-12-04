@@ -8,7 +8,7 @@ description: Scope and tradeoffs.
 
 - **No build pipeline.** The daemon does not build artifacts, run test suites, manage approvals, or orchestrate release stages. It reacts to commits and runs Docker Compose on your hosts.
 
-- **No rollback system.** To roll back, revert the change and push. Failed deploys are recorded, but recovery is a new deploy.
+- **No rollback system.** To roll back, revert the change and push. Failed deploys are recorded, but recovery is a new deploy. An image pulled with `deeplo deploy --pull` replaces the one its tag pointed to, so pin a version tag or digest for services you may need to roll back.
 
 - **Point-in-time verification only.** After deploy, the daemon waits 3 seconds and checks `docker compose ps` once. Every container of the active services must be running, or have exited with code 0 like a one-shot migration. A container whose healthcheck already reports unhealthy fails the deploy. A container that fails after the check is not caught: the daemon is not a monitoring system and does not redeploy when a container later stops or becomes unhealthy.
 

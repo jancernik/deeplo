@@ -9,12 +9,38 @@ import (
 type DeployOptions struct {
 	ComposeFiles []string
 	PersistFiles []string
+	// Pulls newer images before the swap, so a failed pull leaves the host unchanged.
+	Pull bool
+	// Receives the output of `docker compose pull` as it is produced, when set.
+	PullOutput io.Writer
 	// Receives the output of `docker compose up` as it is produced, when set.
 	Output io.Writer
 }
 
 type DeployResult struct {
 	Services []ServiceStatus
+	// Set on pull deploys when the images before and after are known.
+	Images *ImageReport
+}
+
+// The containers whose image changed in a deploy.
+type ImageReport struct {
+	Changed []ImageChange
+}
+
+type ImageChange struct {
+	Container string
+	Image     string // repository:tag
+	From      string // previous image ID, empty for a new container
+	To        string
+}
+
+// One row from `docker compose images --format json`.
+type ContainerImage struct {
+	ID            string `json:"ID"`
+	ContainerName string `json:"ContainerName"`
+	Repository    string `json:"Repository"`
+	Tag           string `json:"Tag"`
 }
 
 // One row from `docker compose ps --format json`.

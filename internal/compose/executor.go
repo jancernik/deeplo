@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,21 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 		return nil, fmt.Errorf("preflight: %w", err)
 	}
 
+	var imagesBefore map[string]ContainerImage
+	if options.Pull {
+		// The staging files name the same project, so this lists the current containers.
+		var err error
+		if imagesBefore, err = executor.Images(ctx, stagingDir, options.ComposeFiles); err != nil {
+			executor.logger.Warn("list images before pull", "err", err)
+		}
+		executor.logger.Info("running docker compose pull", "dir", stagingDir)
+		pullCommand := executor.buildCommand(stagingDir, options.ComposeFiles, "pull", "--ignore-buildable")
+		if stderr, err := executor.runWithOutput(ctx, pullCommand, options.PullOutput); err != nil {
+			executor.cleanup(ctx, stagingDir)
+			return nil, fmt.Errorf("pull: %w (stderr: %s)", err, strings.TrimSpace(stderr))
+		}
+	}
+
 	executor.logger.Debug("performing directory swap", "dir", executor.remoteDir)
 	swapCommand := fmt.Sprintf(
 		"rm -rf %s && ( [ ! -d %s ] || mv %s %s ) && mv %s %s",
@@ -113,9 +129,18 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 		return nil, fmt.Errorf("docker compose up: %w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}
 
+	result := &DeployResult{}
+	if imagesBefore != nil {
+		if imagesAfter, err := executor.Images(ctx, executor.remoteDir, options.ComposeFiles); err != nil {
+			executor.logger.Warn("list images after pull", "err", err)
+		} else {
+			result.Images = &ImageReport{Changed: changedImages(imagesBefore, imagesAfter)}
+		}
+	}
+
 	executor.logger.Debug("verifying runtime state", "dir", executor.remoteDir)
 	services, psErr := executor.runtimeState(ctx, options.ComposeFiles)
-	result := &DeployResult{Services: services}
+	result.Services = services
 	if psErr != nil {
 		return result, fmt.Errorf("runtime check: %w", psErr)
 	}
@@ -213,6 +238,58 @@ func (executor *Executor) ps(ctx context.Context, composeFiles []string, names .
 		services = append(services, service)
 	}
 	return services, nil
+}
+
+// Returns the image of each container by name, from `docker compose images` in dir.
+func (executor *Executor) Images(ctx context.Context, dir string, composeFiles []string) (map[string]ContainerImage, error) {
+	command := executor.buildCommand(dir, composeFiles, "images", "--format", "json")
+	stdout, stderr, err := executor.connection.Run(ctx, command)
+	if err != nil {
+		return nil, fmt.Errorf("compose images: %w (stderr: %s)", err, strings.TrimSpace(stderr))
+	}
+	images := make(map[string]ContainerImage)
+	stdout = strings.TrimSpace(stdout)
+	if stdout == "" || stdout == "null" {
+		return images, nil
+	}
+	// Accepts a JSON array or one object per line.
+	var rows []ContainerImage
+	if strings.HasPrefix(stdout, "[") {
+		if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+			return nil, fmt.Errorf("parse compose images output: %w", err)
+		}
+	} else {
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		for decoder.More() {
+			var row ContainerImage
+			if err := decoder.Decode(&row); err != nil {
+				return nil, fmt.Errorf("parse compose images output: %w", err)
+			}
+			rows = append(rows, row)
+		}
+	}
+	for _, row := range rows {
+		images[row.ContainerName] = row
+	}
+	return images, nil
+}
+
+// Lists the containers in after whose image differs from before, by name.
+func changedImages(before, after map[string]ContainerImage) []ImageChange {
+	var changes []ImageChange
+	for name, image := range after {
+		previous, existed := before[name]
+		if existed && previous.ID == image.ID {
+			continue
+		}
+		change := ImageChange{Container: name, Image: image.Repository + ":" + image.Tag, To: image.ID}
+		if existed {
+			change.From = previous.ID
+		}
+		changes = append(changes, change)
+	}
+	slices.SortFunc(changes, func(a, b ImageChange) int { return strings.Compare(a.Container, b.Container) })
+	return changes
 }
 
 // Runs `docker compose down --remove-orphans` to stop and remove containers.

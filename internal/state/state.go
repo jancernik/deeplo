@@ -41,6 +41,7 @@ type Deployment struct {
 	Branch        string           `json:"branch"`
 	Status        DeploymentStatus `json:"status"`
 	TriggerSource string           `json:"trigger_source,omitempty"`
+	Pull          bool             `json:"pull,omitempty"`
 	QueuedAt      time.Time        `json:"queued_at,omitzero"`
 	StartedAt     time.Time        `json:"started_at,omitzero"`
 	CompletedAt   *time.Time       `json:"completed_at,omitempty"`
@@ -48,6 +49,17 @@ type Deployment struct {
 	ReportToken   string           `json:"report_token,omitempty"`
 	ReportStatus  string           `json:"report_status,omitempty"`
 	ReportError   string           `json:"report_error,omitempty"`
+}
+
+// Returns what started the run, marked when it pulled images.
+func (deployment *Deployment) Trigger() string {
+	if !deployment.Pull {
+		return deployment.TriggerSource
+	}
+	if deployment.TriggerSource == "" {
+		return "pull"
+	}
+	return deployment.TriggerSource + "+pull"
 }
 
 // Returns when the run was queued, or when it started for records that

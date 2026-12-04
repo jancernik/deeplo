@@ -87,7 +87,7 @@ func printStatusTable(cmd *cobra.Command, status *api.StatusResponse) error {
 		commit, trigger, report, when := "-", "-", "-", "-"
 		if latest := target.Latest; latest != nil {
 			commit = shortCommit(latest.CommitSha)
-			trigger = latest.TriggerSource
+			trigger = latest.Trigger()
 			when = formatRelativeTime(latest.StartedAt)
 			if latest.ReportStatus != "" {
 				report = latest.ReportStatus

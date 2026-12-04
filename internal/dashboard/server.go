@@ -39,7 +39,7 @@ type Operations interface {
 	OpenRunLog(id string) (io.ReadCloser, error)
 	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
 	Subscribe(buffer int) *events.Subscription
-	Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error)
+	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
 }
 
 type Config struct {

@@ -752,7 +752,18 @@ func TestDeploy_ComposeUpOutput(t *testing.T) {
 	}
 }
 
-// Runtime check
+// Pull
+
+func pullConn(pullErr error) *mockConn {
+	return &mockConn{
+		responders: []responder{
+			{match: " config", stdout: "services: {}\n"},
+			{match: " pull ", stderr: "pull access denied", err: pullErr},
+			{match: " images ", stdout: `[{"ID":"sha256:aaa","ContainerName":"myapp-web-1","Repository":"nginx","Tag":"latest"}]`},
+			{match: " ps ", stdout: `{"Service":"web","State":"running"}`},
+		},
+	}
+}
 
 func commandIndex(t *testing.T, log []string, substring string) int {
 	t.Helper()
@@ -764,6 +775,169 @@ func commandIndex(t *testing.T, log []string, substring string) int {
 	t.Fatalf("no command contains %q: %v", substring, log)
 	return -1
 }
+
+func TestDeploy_PullRunsInStagingBeforeSwap(t *testing.T) {
+	conn := pullConn(nil)
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	var pullOutput strings.Builder
+	opts := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Pull: true, PullOutput: &pullOutput}
+
+	if _, err := executor.Deploy(context.Background(), bundle, opts); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	preflight := commandIndex(t, conn.runLog, " config")
+	pull := commandIndex(t, conn.runLog, " pull ")
+	swap := commandIndex(t, conn.runLog, "mv ")
+	if preflight >= pull || pull >= swap {
+		t.Errorf("want preflight < pull < swap, got %d, %d, %d: %v", preflight, pull, swap, conn.runLog)
+	}
+	pullCommand := conn.runLog[pull]
+	if !strings.HasPrefix(pullCommand, "cd '/srv/apps/myapp.staging' && ") || !strings.HasSuffix(pullCommand, " pull --ignore-buildable") {
+		t.Errorf("pull command: %s", pullCommand)
+	}
+	if !strings.Contains(pullOutput.String(), "pull access denied") {
+		t.Errorf("pull output not copied to PullOutput: %q", pullOutput.String())
+	}
+}
+
+func TestDeploy_WithoutPullDoesNotPull(t *testing.T) {
+	conn := pullConn(nil)
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	result, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	for _, command := range conn.runLog {
+		if strings.Contains(command, " pull ") || strings.Contains(command, " images ") {
+			t.Errorf("deploy without pull ran %q", command)
+		}
+	}
+	if result.Images != nil {
+		t.Errorf("deploy without pull reported images: %+v", result.Images)
+	}
+}
+
+func TestDeploy_PullFailureLeavesHostUnchanged(t *testing.T) {
+	conn := pullConn(fmt.Errorf("exit 1"))
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	opts := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Pull: true}
+
+	result, err := executor.Deploy(context.Background(), bundle, opts)
+	if err == nil || !strings.HasPrefix(err.Error(), "pull: ") || !strings.Contains(err.Error(), "pull access denied") {
+		t.Fatalf("want a pull error with stderr, got: %v", err)
+	}
+	if result != nil {
+		t.Errorf("want no result, got %+v", result)
+	}
+	for _, command := range conn.runLog {
+		if strings.Contains(command, "mv ") || strings.Contains(command, " up ") {
+			t.Errorf("failed pull must not swap or bring services up, ran %q", command)
+		}
+	}
+	if last := conn.runLog[len(conn.runLog)-1]; last != "rm -rf '/srv/apps/myapp.staging'" {
+		t.Errorf("staging not cleaned up last, got %q", last)
+	}
+}
+
+func TestDeploy_PullReportsImageChanges(t *testing.T) {
+	images := []string{
+		`[{"ID":"sha256:old","ContainerName":"myapp-web-1","Repository":"nginx","Tag":"latest"},
+		  {"ID":"sha256:same","ContainerName":"myapp-db-1","Repository":"postgres","Tag":"16"}]`,
+		`[{"ID":"sha256:new","ContainerName":"myapp-web-1","Repository":"nginx","Tag":"latest"},
+		  {"ID":"sha256:same","ContainerName":"myapp-db-1","Repository":"postgres","Tag":"16"},
+		  {"ID":"sha256:fresh","ContainerName":"myapp-cache-1","Repository":"redis","Tag":"7"}]`,
+	}
+	conn := &sequenceConn{mockConn: pullConn(nil), match: " images ", outputs: images}
+	executor := compose.NewExecutor(conn, "/srv/apps/myapp", "myapp", slog.Default())
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+
+	result, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Pull: true})
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	want := []compose.ImageChange{
+		{Container: "myapp-cache-1", Image: "redis:7", From: "", To: "sha256:fresh"},
+		{Container: "myapp-web-1", Image: "nginx:latest", From: "sha256:old", To: "sha256:new"},
+	}
+	if result.Images == nil || fmt.Sprint(result.Images.Changed) != fmt.Sprint(want) {
+		t.Errorf("image changes:\ngot  %+v\nwant %+v", result.Images, want)
+	}
+	before := commandIndex(t, conn.runLog, " images ")
+	if !strings.HasPrefix(conn.runLog[before], "cd '/srv/apps/myapp.staging' ") {
+		t.Errorf("images before the pull must run in staging: %s", conn.runLog[before])
+	}
+}
+
+// Without the images before the pull, every container would look new.
+func TestDeploy_PullWithUnknownImagesHasNoReport(t *testing.T) {
+	for name, errs := range map[string][]error{
+		"both fail":   {fmt.Errorf("unknown command"), fmt.Errorf("unknown command")},
+		"before fail": {fmt.Errorf("connection reset"), nil},
+		"after fail":  {nil, fmt.Errorf("connection reset")},
+	} {
+		images := `[{"ID":"sha256:a","ContainerName":"myapp-web-1","Repository":"nginx","Tag":"latest"}]`
+		conn := &sequenceConn{mockConn: pullConn(nil), match: " images ", outputs: []string{images}, errs: errs}
+		executor := compose.NewExecutor(conn, "/srv/apps/myapp", "myapp", slog.Default())
+		bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+
+		result, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Pull: true})
+		if err != nil {
+			t.Fatalf("%s: a failed image listing must not fail the deploy: %v", name, err)
+		}
+		if result.Images != nil {
+			t.Errorf("%s: want no image report, got %+v", name, result.Images)
+		}
+	}
+}
+
+func TestImages_ParsesArrayAndLines(t *testing.T) {
+	for name, output := range map[string]string{
+		"array": `[{"ID":"sha256:a","ContainerName":"p-web-1","Repository":"nginx","Tag":"1"}]`,
+		"lines": `{"ID":"sha256:a","ContainerName":"p-web-1","Repository":"nginx","Tag":"1"}` + "\n",
+	} {
+		conn := &mockConn{responders: []responder{{match: "images", stdout: output}}}
+		images, err := newExec(t, conn, "/srv/apps/myapp").Images(context.Background(), "/srv/apps/myapp", []string{"compose.yaml"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if image := images["p-web-1"]; image.ID != "sha256:a" || image.Repository != "nginx" || image.Tag != "1" {
+			t.Errorf("%s: got %+v", name, images)
+		}
+	}
+	conn := &mockConn{responders: []responder{{match: "images", stdout: "[]"}}}
+	images, err := newExec(t, conn, "/srv/apps/myapp").Images(context.Background(), "/srv/apps/myapp", []string{"compose.yaml"})
+	if err != nil || images == nil || len(images) != 0 {
+		t.Errorf("empty output: got %v, %v; want an empty map", images, err)
+	}
+}
+
+// A mockConn that returns outputs in turn for commands containing match.
+type sequenceConn struct {
+	*mockConn
+	match   string
+	outputs []string
+	errs    []error
+	calls   int
+}
+
+func (conn *sequenceConn) Run(ctx context.Context, command string) (string, string, error) {
+	if !strings.Contains(command, conn.match) {
+		return conn.mockConn.Run(ctx, command)
+	}
+	conn.mockConn.Run(ctx, command) //nolint:errcheck
+	output := conn.outputs[min(conn.calls, len(conn.outputs)-1)]
+	var err error
+	if conn.calls < len(conn.errs) {
+		err = conn.errs[conn.calls]
+	}
+	conn.calls++
+	return output, "", err
+}
+
+// Runtime check
 
 func TestDeploy_RuntimeCheckCoversOnlyActiveServices(t *testing.T) {
 	conn := &mockConn{

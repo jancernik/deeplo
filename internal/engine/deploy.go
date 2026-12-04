@@ -170,6 +170,9 @@ func writeRunHeader(env *bootstrap.Config, run *state.Deployment, target planner
 	runLog.Println("Commit:   " + run.CommitSha)
 	runLog.Println("Branch:   " + run.Branch)
 	runLog.Println("Source:   " + run.TriggerSource)
+	if run.Pull {
+		runLog.Println("Pull:     newest images")
+	}
 	runLog.Println("Queued:   " + run.QueuedAt.Format(time.RFC3339))
 	if err := runLog.Close(); err != nil {
 		logger.Warn("close run log", "id", run.ID, "err", err)
@@ -258,19 +261,33 @@ func runDeploy(
 		}
 	}()
 
-	runLog.Logf("Running docker compose up in %s", remoteDir)
+	if event.Pull {
+		runLog.Logf("Pulling images and running docker compose up in %s", remoteDir)
+	} else {
+		runLog.Logf("Running docker compose up in %s", remoteDir)
+	}
 	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
+	pullOutput := &logSection{runLog: runLog, header: "--- docker compose pull ---"}
 	composeOutput := &logSection{runLog: runLog, header: "--- docker compose up ---"}
 	result, err := executor.Deploy(ctx, bundle, compose.DeployOptions{
 		ComposeFiles: project.ComposeFiles,
 		PersistFiles: project.PersistFiles,
+		Pull:         event.Pull,
+		PullOutput:   pullOutput,
 		Output:       composeOutput,
 	})
+	pullOutput.end()
 	composeOutput.end()
+	if result != nil && result.Images != nil {
+		writeImageReport(runLog, result.Images)
+	}
 	if err != nil {
 		switch {
 		case strings.HasPrefix(err.Error(), "preflight:"):
 			runLog.Logf("FAILED: docker compose config, the host was not changed")
+		case strings.HasPrefix(err.Error(), "pull:"):
+			runLog.Println("")
+			runLog.Logf("FAILED: docker compose pull, the host was not changed")
 		case strings.HasPrefix(err.Error(), "runtime check:"):
 			runLog.Println("")
 			runLog.Logf("FAILED: runtime verification")
@@ -296,6 +313,30 @@ func runDeploy(
 	return nil
 }
 
+func writeImageReport(runLog *runlog.RunLog, report *compose.ImageReport) {
+	runLog.Println("")
+	runLog.Println("--- Image changes ---")
+	if len(report.Changed) == 0 {
+		runLog.Println("  No image changed")
+		return
+	}
+	for _, change := range report.Changed {
+		from := "new"
+		if change.From != "" {
+			from = shortImageID(change.From)
+		}
+		runLog.Println("  " + change.Container + ": " + change.Image + " " + from + " -> " + shortImageID(change.To))
+	}
+}
+
+func shortImageID(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
 // Returns a short status description for a deploy outcome.
 func ConciseSummary(err error, host string) string {
 	if err == nil {
@@ -316,6 +357,8 @@ func ConciseSummary(err error, host string) string {
 		return "SSH connection failed for " + host
 	case strings.HasPrefix(msg, "preflight:"):
 		return "Preflight failed on " + host
+	case strings.HasPrefix(msg, "pull:"):
+		return "Image pull failed on " + host
 	case strings.HasPrefix(msg, "runtime check:"):
 		return "Runtime verification failed on " + host
 	default:

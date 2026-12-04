@@ -148,6 +148,12 @@ func TestConciseSummary(t *testing.T) {
 			want: "Preflight failed on vm-1",
 		},
 		{
+			name: "pull failure",
+			err:  errors.New("pull: exit status 1 (stderr: pull access denied)"),
+			host: "vm-1",
+			want: "Image pull failed on vm-1",
+		},
+		{
 			name: "compose up failure",
 			err:  errors.New("docker compose up: exit status 1 (stderr: Error response from daemon)"),
 			host: "vm-2",

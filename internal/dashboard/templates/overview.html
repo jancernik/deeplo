@@ -19,10 +19,11 @@
 <td data-label="Commit">{{with .Latest}}<code title="{{.CommitSha}}">{{short .CommitSha}}</code>{{else}}-{{end}}</td>
 <td data-label="Head">{{with .Head}}<code title="{{.}}">{{short .}}</code>{{else}}-{{end}}</td>
 <td data-label="Last run">{{with lastRun .}}<a href="/runs/{{.ID}}">{{ago .RecordedAt}}</a>{{else}}-{{end}}</td>
-<td class="wide"><form method="post" action="/deploy" data-confirm="Deploy {{.Project}} to {{.Host}}?">
+<td class="wide"><form class="actions" method="post" action="/deploy" data-confirm="Deploy {{.Project}} to {{.Host}}?">
 <input type="hidden" name="project" value="{{.Project}}">
 <input type="hidden" name="host" value="{{.Host}}">
 <button type="submit"{{if $paused}} disabled{{end}}>Deploy</button>
+<button type="submit" name="pull" value="true" data-confirm="Pull the newest images and deploy {{.Project}} to {{.Host}}?"{{if $paused}} disabled{{end}}>Pull &amp; deploy</button>
 </form></td>
 </tr>
 {{end}}</tbody>

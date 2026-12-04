@@ -244,6 +244,40 @@ func TestDispatch_JoinRules(t *testing.T) {
 	}
 }
 
+// A pull request cannot join a queued run that does not pull. A request
+// without pull can join a queued pull run, which does everything it asks.
+func TestDispatch_PullJoinRules(t *testing.T) {
+	fixture := newDispatchFixture(t)
+	fixture.block(t)
+
+	plain := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), fixture.redeploy("abc")))
+	pullEvent := fixture.redeploy("abc")
+	pullEvent.Pull = true
+	pull := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), pullEvent))
+	if pull.Joined || pull.ID == plain.ID {
+		t.Fatalf("pull joined a run without pull: plain=%+v pull=%+v", plain, pull)
+	}
+	if record := fixture.run(t, pull.ID); !record.Pull || record.Trigger() != "redeploy+pull" {
+		t.Errorf("pull run record = %+v", record)
+	}
+	if record := fixture.run(t, plain.ID); record.Pull {
+		t.Errorf("plain run recorded as pull: %+v", record)
+	}
+	if log := fixture.runLog(t, pull.ID); !strings.Contains(log, "Pull:     newest images") {
+		t.Errorf("pull run header lacks the pull line: %q", log)
+	}
+	if log := fixture.runLog(t, plain.ID); strings.Contains(log, "Pull:") {
+		t.Errorf("plain run header has a pull line: %q", log)
+	}
+
+	for _, event := range []planner.RepoEvent{fixture.redeploy("abc"), pullEvent, fixture.push("abc")} {
+		again := onlyRun(t, fixture.dispatcher.Dispatch(context.Background(), event))
+		if !again.Joined || again.ID != pull.ID {
+			t.Errorf("%s (pull=%v) should join the queued pull run %s, got %+v", event.Source, event.Pull, pull.ID, again)
+		}
+	}
+}
+
 // Creates a local repo whose single commit holds the seeded project's compose
 // file, so a run gets as far as dialing the host.
 func composeRepo(t *testing.T) (url, sha string) {

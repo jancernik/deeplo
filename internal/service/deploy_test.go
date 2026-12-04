@@ -74,7 +74,7 @@ func newDeployService(t *testing.T, fixture *deployFixture) *Service {
 
 func TestDeploy_AllHosts(t *testing.T) {
 	fixture := &deployFixture{mirrorHead: "abc123def456"}
-	runs, err := newDeployService(t, fixture).Deploy(context.Background(), "api", "")
+	runs, err := newDeployService(t, fixture).Deploy(context.Background(), "api", "", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -96,9 +96,21 @@ func TestDeploy_AllHosts(t *testing.T) {
 	}
 }
 
+func TestDeploy_PassesPull(t *testing.T) {
+	for _, pull := range []bool{false, true} {
+		fixture := &deployFixture{mirrorHead: "abc123def456"}
+		if _, err := newDeployService(t, fixture).Deploy(context.Background(), "web", "", pull); err != nil {
+			t.Fatal(err)
+		}
+		if event := fixture.events[0]; event.Pull != pull || !event.Redeploy {
+			t.Errorf("pull=%v: event = %+v", pull, event)
+		}
+	}
+}
+
 func TestDeploy_SingleHost(t *testing.T) {
 	fixture := &deployFixture{mirrorHead: "abc123def456"}
-	runs, err := newDeployService(t, fixture).Deploy(context.Background(), "api", "vm-1")
+	runs, err := newDeployService(t, fixture).Deploy(context.Background(), "api", "vm-1", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -121,7 +133,7 @@ func TestDeploy_Errors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &deployFixture{mirrorHead: tc.mirrorHead}
-			_, err := newDeployService(t, fixture).Deploy(context.Background(), tc.project, tc.host)
+			_, err := newDeployService(t, fixture).Deploy(context.Background(), tc.project, tc.host, false)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -141,7 +153,7 @@ func TestDeploy_FallsBackToStoredSha(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := &deployFixture{store: store}
-	if _, err := newDeployService(t, fixture).Deploy(context.Background(), "api", ""); err != nil {
+	if _, err := newDeployService(t, fixture).Deploy(context.Background(), "api", "", false); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got := fixture.events[0].CommitSha; got != "storedsha123" {
@@ -157,7 +169,7 @@ func TestDeploy_DispatchesOnDeployCtx(t *testing.T) {
 	requestCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := newDeployService(t, fixture).Deploy(requestCtx, "api", ""); err != nil {
+	if _, err := newDeployService(t, fixture).Deploy(requestCtx, "api", "", false); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(fixture.contexts) != 1 || fixture.contexts[0].Err() != nil {
@@ -172,7 +184,7 @@ func TestDeploy_RefusedWhileConfigInvalid(t *testing.T) {
 	invalid.Projects[0].DeploySubdir = ".."
 	fixture := &deployFixture{config: invalid, mirrorHead: "abc"}
 
-	_, err := newDeployService(t, fixture).Deploy(context.Background(), "web", "")
+	_, err := newDeployService(t, fixture).Deploy(context.Background(), "web", "", false)
 	if err == nil || !strings.Contains(err.Error(), "deploys are paused") || !strings.Contains(err.Error(), "projects[0].deploy_subdir") {
 		t.Fatalf("err = %v", err)
 	}
@@ -186,7 +198,7 @@ func TestDeploy_NothingQueuedIsAnError(t *testing.T) {
 	service := newDeployService(t, fixture)
 	service.options.Dispatch = func(context.Context, planner.RepoEvent) []engine.QueuedRun { return nil }
 
-	if _, err := service.Deploy(context.Background(), "api", ""); err == nil {
+	if _, err := service.Deploy(context.Background(), "api", "", false); err == nil {
 		t.Fatal("expected an error when the dispatcher queued nothing")
 	}
 }

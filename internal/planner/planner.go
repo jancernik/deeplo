@@ -29,6 +29,8 @@ type RepoEvent struct {
 	ChangedFiles  []string
 	ForcedTargets []DeployTarget
 	Redeploy      bool
+	// Pulls the newest images before bringing the services up.
+	Pull bool
 }
 
 type DeployTarget struct {

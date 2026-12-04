@@ -11,11 +11,16 @@ import (
 
 func DeployCmd() *cobra.Command {
 	var host string
+	var pull bool
 
 	cmd := &cobra.Command{
 		Use:   "deploy <project>",
 		Short: "Force a deploy of a project at its current HEAD commit",
 		Long: `Queue an immediate deploy for a project.
+
+With --pull, the deploy first pulls the newest images of services that are not
+built locally, so floating tags like latest pick up new releases. A failed pull
+leaves the host unchanged.
 
 The deploy runs asynchronously in the daemon and prints one run ID per host.
 A host that already has the same deploy queued reuses that run.
@@ -23,7 +28,7 @@ Use 'deeplo deploys history' to monitor progress.
 Use 'deeplo deploys logs -f <run-id>' to follow its output.`,
 		Args: exactArg("project", "see your config for project names"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := daemonClient().Deploy(cmd.Context(), args[0], host)
+			resp, err := daemonClient().Deploy(cmd.Context(), args[0], host, pull)
 			if err != nil {
 				return err
 			}
@@ -33,6 +38,7 @@ Use 'deeplo deploys logs -f <run-id>' to follow its output.`,
 	}
 
 	cmd.Flags().StringVar(&host, "host", "", "deploy to this host only (default: all hosts)")
+	cmd.Flags().BoolVar(&pull, "pull", false, "pull the newest images before deploying")
 	return cmd
 }
 

@@ -449,3 +449,45 @@ func TestPersistFilesOptOut(t *testing.T) {
 		t.Errorf("expected host .env to be wiped with persist_files: [], stat err = %v", err)
 	}
 }
+
+// A pull redeploy at the deployed commit pulls, recreates and reports no image change.
+func TestPullRedeployIntegration(t *testing.T) {
+	env := setupIntegration(t)
+	ctx := context.Background()
+
+	env.deployHandler(ctx, planner.RepoEvent{
+		Source: planner.TriggerWebhook, RepoName: "app-repo", Branch: "main", CommitSha: env.sha,
+	})
+	first := waitDeploy(t, env.store, "app", "h1", env.sha, 3*time.Minute)
+	if first.Status != state.StatusSuccess {
+		t.Fatalf("initial deploy status = %q (err: %s)", first.Status, first.Error)
+	}
+
+	target := planner.DeployTarget{Project: env.configWith.Projects[0], Host: env.configWith.Hosts[0], Repo: env.configWith.Repos[0]}
+	env.deployHandler(ctx, planner.RepoEvent{
+		Source: planner.TriggerRedeploy, RepoName: "app-repo", Branch: "main", CommitSha: env.sha,
+		ForcedTargets: []planner.DeployTarget{target}, Redeploy: true, Pull: true,
+	})
+	var pulled *state.Deployment
+	deadline := time.Now().Add(3 * time.Minute)
+	for pulled == nil {
+		if latest, _ := env.store.GetLatestDeployment("app", "h1"); latest != nil && latest.ID != first.ID && latest.CompletedAt != nil {
+			pulled = latest
+		} else if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the pull redeploy")
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if pulled.Status != state.StatusSuccess || !pulled.Pull {
+		t.Fatalf("pull redeploy = %+v", pulled)
+	}
+	runLog, err := os.ReadFile(filepath.Join(env.bootstrapConfig.DataPath, "runs", pulled.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections := regexp.MustCompile(`(?s)Pull:     newest images\n.*Pulling images and running docker compose up in .*\n\n--- docker compose pull ---\n.*Pulled.*\n\n--- docker compose up ---\n.*\n--- Image changes ---\n  No image changed\n\[[0-9:]+Z\] Deploy succeeded`)
+	if !sections.Match(runLog) {
+		t.Errorf("run log lacks the pull sections:\n%s", runLog)
+	}
+}

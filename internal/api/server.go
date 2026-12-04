@@ -31,7 +31,7 @@ type Operations interface {
 	Containers(ctx context.Context) []service.HostContainers
 	Probe(ctx context.Context) []service.HostProbe
 	Reload(ctx context.Context) error
-	Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error)
+	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
 }
 
 type Config struct {

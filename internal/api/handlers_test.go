@@ -30,7 +30,7 @@ type fakeOps struct {
 	containers   func(context.Context) []service.HostContainers
 	probe        func(context.Context) []service.HostProbe
 	reload       func(context.Context) error
-	deploy       func(context.Context, string, string) ([]engine.QueuedRun, error)
+	deploy       func(context.Context, string, string, bool) ([]engine.QueuedRun, error)
 	subscribe    func(int) *events.Subscription
 }
 
@@ -62,11 +62,11 @@ func (ops *fakeOps) Reload(ctx context.Context) error {
 	return ops.Service.Reload(ctx)
 }
 
-func (ops *fakeOps) Deploy(ctx context.Context, project, host string) ([]engine.QueuedRun, error) {
+func (ops *fakeOps) Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error) {
 	if ops.deploy != nil {
-		return ops.deploy(ctx, project, host)
+		return ops.deploy(ctx, project, host, pull)
 	}
-	return ops.Service.Deploy(ctx, project, host)
+	return ops.Service.Deploy(ctx, project, host, pull)
 }
 
 // newTestServer builds a Server over a real FileStore in a temp dir and returns
@@ -388,7 +388,7 @@ func TestHandleReload_Error(t *testing.T) {
 
 func TestHandleDeploy_MissingProject(t *testing.T) {
 	server, _ := newTestServer(t, func(ops *fakeOps) {
-		ops.deploy = func(context.Context, string, string) ([]engine.QueuedRun, error) {
+		ops.deploy = func(context.Context, string, string, bool) ([]engine.QueuedRun, error) {
 			t.Fatal("Deploy must not be called when project is missing")
 			return nil, nil
 		}
@@ -402,7 +402,7 @@ func TestHandleDeploy_MissingProject(t *testing.T) {
 func TestHandleDeploy_Success(t *testing.T) {
 	var gotProject, gotHost string
 	server, _ := newTestServer(t, func(ops *fakeOps) {
-		ops.deploy = func(_ context.Context, project, host string) ([]engine.QueuedRun, error) {
+		ops.deploy = func(_ context.Context, project, host string, _ bool) ([]engine.QueuedRun, error) {
 			gotProject, gotHost = project, host
 			return []engine.QueuedRun{
 				{ID: "1700000000-aaaaaaaa", Project: "web", Host: "prod"},
@@ -425,9 +425,41 @@ func TestHandleDeploy_Success(t *testing.T) {
 	}
 }
 
+func TestHandleDeploy_Pull(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		code  int
+		pull  bool
+	}{
+		{"", http.StatusAccepted, false},
+		{"&pull=true", http.StatusAccepted, true},
+		{"&pull=1", http.StatusAccepted, true},
+		{"&pull=false", http.StatusAccepted, false},
+		{"&pull=yes", http.StatusBadRequest, false},
+	} {
+		called, gotPull := false, false
+		server, _ := newTestServer(t, func(ops *fakeOps) {
+			ops.deploy = func(_ context.Context, _, _ string, pull bool) ([]engine.QueuedRun, error) {
+				called, gotPull = true, pull
+				return []engine.QueuedRun{{ID: "1700000000-aaaaaaaa", Project: "web", Host: "prod"}}, nil
+			}
+		})
+		recorder := do(t, server, http.MethodPost, "/api/v1/deploy?project=web"+tc.query)
+		if recorder.Code != tc.code {
+			t.Errorf("%q: status = %d, want %d", tc.query, recorder.Code, tc.code)
+		}
+		if tc.code == http.StatusBadRequest && called {
+			t.Errorf("%q: invalid pull value still deployed", tc.query)
+		}
+		if gotPull != tc.pull {
+			t.Errorf("%q: pull = %v, want %v", tc.query, gotPull, tc.pull)
+		}
+	}
+}
+
 func TestHandleDeploy_Error(t *testing.T) {
 	server, _ := newTestServer(t, func(ops *fakeOps) {
-		ops.deploy = func(context.Context, string, string) ([]engine.QueuedRun, error) {
+		ops.deploy = func(context.Context, string, string, bool) ([]engine.QueuedRun, error) {
 			return nil, errors.New("unknown project")
 		}
 	})

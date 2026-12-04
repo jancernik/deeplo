@@ -138,9 +138,18 @@ Force a deploy of a project at its current HEAD commit.
 deeplo deploy <project> [flags]
 ```
 
-| Flag     | Default | Description                                               |
-| -------- | ------- | --------------------------------------------------------- |
+| Flag     | Default | Description                                                |
+| -------- | ------- | ---------------------------------------------------------- |
 | `--host` | -       | Deploy to this host only. Defaults to all configured hosts |
+| `--pull` | `false` | Pull the newest images before deploying                    |
+
+A deploy only pulls images that are missing on the host, so a floating tag like `latest` keeps its cached image. `--pull` runs `docker compose pull` first, which updates images without a commit:
+
+```bash
+deeplo deploy <project> --pull
+```
+
+Services built from a Dockerfile are skipped. If the pull fails, the deploy stops before it changes the host. The run log lists the containers whose image changed. To pull on every deploy instead, set [`pull_policy: always`](https://docs.docker.com/reference/compose-file/services/#pull_policy) on the service.
 
 The deploy runs asynchronously in the daemon. The command prints one run ID per host, which `deeplo deploys logs -f <run-id>` follows right away. If a host already has the same deploy queued, the request reuses that run and the command prints `Already queued`. Use `deeplo deploys history` to monitor progress.
 

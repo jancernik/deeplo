@@ -11,10 +11,11 @@ import (
 )
 
 // Queues a forced deploy of project at the latest known commit of its repo, to
-// every target or only to hostName, and returns one run per target. A target
-// with the same deploy already queued returns that run. The deploy runs on
-// DeployCtx, so it outlives ctx.
-func (service *Service) Deploy(_ context.Context, projectName, hostName string) ([]engine.QueuedRun, error) {
+// every target or only to hostName, and returns one run per target. With pull,
+// the deploy first pulls the newest images. A target with the same deploy
+// already queued returns that run. The deploy runs on DeployCtx, so it
+// outlives ctx.
+func (service *Service) Deploy(_ context.Context, projectName, hostName string, pull bool) ([]engine.QueuedRun, error) {
 	deployConfig := service.options.GetConfig()
 	if issues := deployConfig.BlockingIssues(); len(issues) > 0 {
 		return nil, fmt.Errorf("config is invalid, deploys are paused until it is fixed: %s: %s", issues[0].Field, issues[0].Message)
@@ -58,7 +59,7 @@ func (service *Service) Deploy(_ context.Context, projectName, hostName string) 
 		targetNames[index] = target.Project.Name + "/" + target.Host.Name
 	}
 	service.options.Logger.Info("queuing manual deploy",
-		"project", projectName, "targets", targetNames, "sha", utils.ShortSha(sha))
+		"project", projectName, "targets", targetNames, "sha", utils.ShortSha(sha), "pull", pull)
 
 	runs := service.options.Dispatch(service.options.DeployCtx, planner.RepoEvent{
 		Source:        planner.TriggerRedeploy,
@@ -67,6 +68,7 @@ func (service *Service) Deploy(_ context.Context, projectName, hostName string) 
 		CommitSha:     sha,
 		ForcedTargets: targets,
 		Redeploy:      true,
+		Pull:          pull,
 	})
 	if len(runs) == 0 {
 		return nil, fmt.Errorf("no deploy was queued, see the daemon log")

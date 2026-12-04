@@ -957,3 +957,19 @@ func TestListDeploymentsInvalidRecord(t *testing.T) {
 		t.Errorf("expected valid deployment %q, got %q", validDeployment.ID, deployments[0].ID)
 	}
 }
+
+func TestDeploymentTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		deployment Deployment
+		want       string
+	}{
+		{Deployment{TriggerSource: "webhook"}, "webhook"},
+		{Deployment{TriggerSource: "redeploy", Pull: true}, "redeploy+pull"},
+		{Deployment{Pull: true}, "pull"},
+		{Deployment{}, ""},
+	} {
+		if got := tc.deployment.Trigger(); got != tc.want {
+			t.Errorf("%+v: Trigger() = %q, want %q", tc.deployment, got, tc.want)
+		}
+	}
+}

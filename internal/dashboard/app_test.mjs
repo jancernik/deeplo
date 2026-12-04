@@ -9,16 +9,26 @@ const source = readFileSync(new URL("static/app.js", import.meta.url), "utf8");
 const load = (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const listeners = {};
+  const documentListeners = {};
   const region = { dataset: { live: "run", partial: "/?partial=1" }, innerHTML: "" };
   const page = {
     fetches: 0,
+    confirms: [],
+    answer: true,
     send: (type) => listeners[type]?.forEach((listener) => listener()),
+    dispatch: (type, event) => documentListeners[type]?.forEach((listener) => listener(event)),
   };
   vm.runInNewContext(source, {
     document: {
       querySelectorAll: () => [region],
       querySelector: () => null,
-      addEventListener: () => {},
+      addEventListener: (type, listener) => (documentListeners[type] ??= []).push(listener),
+    },
+    window: {
+      confirm: (message) => {
+        page.confirms.push(message);
+        return page.answer;
+      },
     },
     EventSource: class {
       addEventListener(type, listener) {
@@ -53,4 +63,32 @@ test("continuous events still refresh", (t) => {
     }
     assert.ok(page.fetches > before, `no refresh during second ${second}`);
   }
+});
+
+// Returns a submit event for a form, sent by submitter when given.
+const submitEvent = (formMessage, submitterMessage) => {
+  const event = {
+    target: { dataset: { confirm: formMessage } },
+    submitter: submitterMessage === undefined ? null : { dataset: { confirm: submitterMessage } },
+    prevented: false,
+    preventDefault: () => (event.prevented = true),
+  };
+  return event;
+};
+
+test("a submit asks the form's confirmation", (t) => {
+  const page = load(t);
+  const event = submitEvent("Deploy web to vm-1?");
+  page.dispatch("submit", event);
+  assert.deepEqual(page.confirms, ["Deploy web to vm-1?"]);
+  assert.equal(event.prevented, false);
+});
+
+test("a submit button's confirmation replaces the form's", (t) => {
+  const page = load(t);
+  page.answer = false;
+  const event = submitEvent("Deploy web to vm-1?", "Pull the newest images and deploy web to vm-1?");
+  page.dispatch("submit", event);
+  assert.deepEqual(page.confirms, ["Pull the newest images and deploy web to vm-1?"]);
+  assert.equal(event.prevented, true);
 });

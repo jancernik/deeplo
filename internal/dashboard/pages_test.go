@@ -38,6 +38,7 @@ func TestOverview(t *testing.T) {
 		`<code title="`+headSha+`">abc1234</code>`,
 		`<a href="/runs/`+runID+`">just now</a>`,
 		`data-confirm="Deploy web to vm-1?"`,
+		`<button type="submit" name="pull" value="true" data-confirm="Pull the newest images and deploy web to vm-1?">Pull &amp; deploy</button>`,
 		`data-live="run repo config" data-partial="/?partial=1"`,
 		`<script src="/static/app.js?v=1.2.3" defer></script>`,
 	)
@@ -182,8 +183,13 @@ func TestDeploy(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/runs/"+runID {
 		t.Fatalf("deploy: %d to %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	if len(fixture.dispatched) != 1 || fixture.dispatched[0].CommitSha != headSha || fixture.dispatched[0].ForcedTargets[0].Host.Name != "vm-1" {
+	if len(fixture.dispatched) != 1 || fixture.dispatched[0].CommitSha != headSha || fixture.dispatched[0].ForcedTargets[0].Host.Name != "vm-1" ||
+		fixture.dispatched[0].Pull {
 		t.Errorf("dispatched = %+v", fixture.dispatched)
+	}
+	fixture.postDeploy(t, url.Values{"project": {"web"}, "host": {"vm-1"}, "pull": {"true"}})
+	if len(fixture.dispatched) != 2 || !fixture.dispatched[1].Pull {
+		t.Errorf("pull deploy dispatched = %+v", fixture.dispatched)
 	}
 
 	fixture.config.Projects[0].Targets = []string{"vm-1", "vm-2"}

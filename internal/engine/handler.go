@@ -31,7 +31,8 @@ type QueuedRun struct {
 // Turns repo events into deploy runs on the runner. Each run is recorded as
 // pending when queued, so it is visible and has an ID before it starts. A
 // request for a target and commit that already has a queued run with the same
-// deploy settings joins it, unless it is a redeploy and the queued run is not.
+// deploy settings joins it, unless it asks for a redeploy or an image pull and
+// the queued run does not.
 type Dispatcher struct {
 	getConfig      func() *config.Config
 	env            *bootstrap.Config
@@ -53,6 +54,7 @@ type queueKey struct {
 type queuedRun struct {
 	id       string
 	redeploy bool
+	pull     bool
 	target   planner.DeployTarget
 }
 
@@ -215,6 +217,7 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 	defer dispatcher.mutex.Unlock()
 
 	if existing, ok := dispatcher.queued[key]; ok && (existing.redeploy || !event.Redeploy) &&
+		(existing.pull || !event.Pull) &&
 		!deployConfigChanged(existing.target.Project, target.Project) &&
 		!hostConfigChanged(existing.target.Host, target.Host) {
 		return existing, nil, true
@@ -227,6 +230,7 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 		CommitSha:     event.CommitSha,
 		Branch:        event.Branch,
 		TriggerSource: string(event.Source),
+		Pull:          event.Pull,
 		Status:        state.StatusPending,
 		QueuedAt:      time.Now().UTC(),
 	}
@@ -235,7 +239,7 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 	}
 	writeRunHeader(dispatcher.env, run, target, dispatcher.logger)
 
-	entry := &queuedRun{id: run.ID, redeploy: event.Redeploy, target: target}
+	entry := &queuedRun{id: run.ID, redeploy: event.Redeploy, pull: event.Pull, target: target}
 	dispatcher.queued[key] = entry
 	return entry, run, false
 }
