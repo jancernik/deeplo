@@ -3,6 +3,8 @@ package cli
 import (
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,40 +121,44 @@ func TestUpdateRefreshesCompletions(t *testing.T) {
 	}
 }
 
-// TestParseLatestRelease verifies the GitHub release response parser against
-// compact single-line JSON (the live API format), pretty-printed JSON, and
-// responses without a tag.
-func TestParseLatestRelease(t *testing.T) {
+// TestParseReleaseTag verifies the tag is read from the releases/latest redirect,
+// and that other redirect targets are rejected.
+func TestParseReleaseTag(t *testing.T) {
 	cases := []struct {
-		name    string
-		body    string
-		want    string
-		wantErr bool
+		name     string
+		location string
+		want     string
+		wantErr  bool
 	}{
 		{
-			name: "compact single-line JSON with url field first",
-			body: `{"url":"https://api.github.com/repos/jancernik/deeplo/releases/348344382","tag_name":"v0.1.0","name":"v0.1.0"}`,
-			want: "v0.1.0",
+			name:     "release tag",
+			location: "https://github.com/jancernik/deeplo/releases/tag/v0.2.1",
+			want:     "v0.2.1",
 		},
 		{
-			name: "pretty-printed JSON",
-			body: "{\n  \"url\": \"https://api.github.com/repos/jancernik/deeplo/releases/1\",\n  \"tag_name\": \"v1.2.3\"\n}",
-			want: "v1.2.3",
+			name:     "prerelease tag",
+			location: "https://github.com/jancernik/deeplo/releases/tag/v1.0.0-rc.1",
+			want:     "v1.0.0-rc.1",
 		},
 		{
-			name:    "missing tag_name",
-			body:    `{"message":"Not Found"}`,
-			wantErr: true,
+			name:     "no published release",
+			location: "https://github.com/jancernik/deeplo/releases",
+			wantErr:  true,
 		},
 		{
-			name:    "not JSON",
-			body:    "<html>rate limited</html>",
-			wantErr: true,
+			name:     "extra path segment",
+			location: "https://github.com/jancernik/deeplo/releases/tag/v0.2.1/extra",
+			wantErr:  true,
+		},
+		{
+			name:     "login redirect",
+			location: "https://github.com/login",
+			wantErr:  true,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseLatestRelease(strings.NewReader(tc.body))
+			got, err := parseReleaseTag(tc.location)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected an error, got tag %q", got)
@@ -166,6 +172,39 @@ func TestParseLatestRelease(t *testing.T) {
 				t.Errorf("tag = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestFetchLatestVersion verifies the lookup reads the redirect without following it,
+// and reports the status when there is no redirect.
+func TestFetchLatestVersion(t *testing.T) {
+	origURL := latestReleaseURL
+	t.Cleanup(func() { latestReleaseURL = origURL })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
+		case "/releases/tag/v1.2.3":
+			t.Error("the redirect should not be followed")
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	latestReleaseURL = server.URL + "/latest"
+	got, err := fetchLatestVersion()
+	if err != nil {
+		t.Fatalf("fetchLatestVersion: %v", err)
+	}
+	if got != "v1.2.3" {
+		t.Errorf("version = %q, want %q", got, "v1.2.3")
+	}
+
+	latestReleaseURL = server.URL + "/limited"
+	if _, err := fetchLatestVersion(); err == nil || !strings.Contains(err.Error(), "HTTP 429") {
+		t.Errorf("expected an HTTP 429 error, got: %v", err)
 	}
 }
 
