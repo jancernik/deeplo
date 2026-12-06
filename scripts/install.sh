@@ -120,11 +120,14 @@ installed_version() {
 	deeplo version 2>/dev/null | awk '{print $2}'
 }
 
+# Redirects to the newest release tag, outside the GitHub API rate limit.
 latest_version() {
-	version=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" |
-		grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-	[ -n "$version" ] || die "Could not determine latest version from GitHub API"
-	echo "$version"
+	url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${GITHUB_REPO}/releases/latest") ||
+		die "Could not query GitHub for the latest version"
+	case "$url" in
+	*/releases/tag/v*) echo "${url##*/}" ;;
+	*) die "Could not determine the latest version from GitHub" ;;
+	esac
 }
 
 download_binary() {

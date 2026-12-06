@@ -1,15 +1,16 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -105,29 +106,36 @@ func runUpdate(cmd *cobra.Command, version string, force bool) error {
 	return nil
 }
 
+// Redirects to the newest release tag, outside the GitHub API rate limit.
+var latestReleaseURL = fmt.Sprintf("https://github.com/%s/releases/latest", githubRepo)
+
 var fetchLatestVersion = func() (string, error) {
-	resp, err := http.Get(fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", githubRepo)) //nolint:noctx
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Head(latestReleaseURL) //nolint:noctx
 	if err != nil {
 		return "", fmt.Errorf("fetch latest version: %w", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetch latest version: GitHub API returned HTTP %d", resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return "", fmt.Errorf("fetch latest version: GitHub returned HTTP %d", resp.StatusCode)
 	}
-	return parseLatestRelease(resp.Body)
+	return parseReleaseTag(location)
 }
 
-func parseLatestRelease(body io.Reader) (string, error) {
-	var release struct {
-		TagName string `json:"tag_name"`
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$`)
+
+func parseReleaseTag(location string) (string, error) {
+	_, tag, _ := strings.Cut(location, "/releases/tag/")
+	if !releaseTag.MatchString(tag) {
+		return "", fmt.Errorf("fetch latest version: no release found at %s", location)
 	}
-	if err := json.NewDecoder(body).Decode(&release); err != nil {
-		return "", fmt.Errorf("parse GitHub API response: %w", err)
-	}
-	if release.TagName == "" {
-		return "", fmt.Errorf("could not parse latest version from GitHub API response")
-	}
-	return release.TagName, nil
+	return tag, nil
 }
 
 var fetchBinary = func(out io.Writer, version, dst string) error {
