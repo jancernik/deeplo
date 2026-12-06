@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 type DeployOptions struct {
@@ -15,6 +16,10 @@ type DeployOptions struct {
 	PullOutput io.Writer
 	// Receives the output of `docker compose up` as it is produced, when set.
 	Output io.Writer
+	// How long to wait for health checks to leave the starting state. Zero skips the wait.
+	HealthTimeout time.Duration
+	// Receives the progress of the health check wait, when set.
+	HealthOutput io.Writer
 }
 
 type DeployResult struct {

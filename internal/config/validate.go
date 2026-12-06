@@ -130,6 +130,9 @@ func (config *Config) Validate() []ValidationIssue {
 				add(fmt.Sprintf("%s.persist_files[%d]", prefix, j), "%v", err)
 			}
 		}
+		if project.HealthTimeout < 0 {
+			add(prefix+".health_timeout", "health_timeout must be positive")
+		}
 		if len(project.Targets) == 0 {
 			add(prefix+".targets", "at least one target host is required")
 		}

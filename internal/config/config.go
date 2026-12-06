@@ -75,15 +75,16 @@ func (config *Config) ProjectIndex() map[string]Project {
 }
 
 type Project struct {
-	Name         string   `yaml:"name"`
-	Repo         string   `yaml:"repo"`
-	RepoSubdir   string   `yaml:"repo_subdir"`
-	ComposeFiles []string `yaml:"compose_files"`
-	Targets      []string `yaml:"targets"`
-	WatchPaths   []string `yaml:"watch_paths"`
-	DeploySubdir string   `yaml:"deploy_subdir"`
-	ExtraFiles   []string `yaml:"extra_files"`
-	PersistFiles []string `yaml:"persist_files"`
+	Name          string        `yaml:"name"`
+	Repo          string        `yaml:"repo"`
+	RepoSubdir    string        `yaml:"repo_subdir"`
+	ComposeFiles  []string      `yaml:"compose_files"`
+	Targets       []string      `yaml:"targets"`
+	WatchPaths    []string      `yaml:"watch_paths"`
+	DeploySubdir  string        `yaml:"deploy_subdir"`
+	ExtraFiles    []string      `yaml:"extra_files"`
+	PersistFiles  []string      `yaml:"persist_files"`
+	HealthTimeout time.Duration `yaml:"health_timeout"`
 }
 
 // Returns deploy_subdir, or the project name when it is unset.

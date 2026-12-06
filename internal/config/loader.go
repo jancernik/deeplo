@@ -121,6 +121,9 @@ func (config *Config) ApplyDefaults() {
 		if config.Projects[i].PersistFiles == nil {
 			config.Projects[i].PersistFiles = []string{".env"}
 		}
+		if config.Projects[i].HealthTimeout == 0 {
+			config.Projects[i].HealthTimeout = 5 * time.Minute
+		}
 		config.Projects[i].WatchPaths = config.Projects[i].EffectiveWatchPaths()
 	}
 }

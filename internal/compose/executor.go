@@ -139,15 +139,10 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 	}
 
 	executor.logger.Debug("verifying runtime state", "dir", executor.remoteDir)
-	services, psErr := executor.runtimeState(ctx, options.ComposeFiles)
+	services, err := executor.verifyRuntime(ctx, options)
 	result.Services = services
-	if psErr != nil {
-		return result, fmt.Errorf("runtime check: %w", psErr)
-	}
-	for _, service := range services {
-		if problem := service.Problem(); problem != "" {
-			return result, fmt.Errorf("runtime check: service %q %s", service.Service, problem)
-		}
+	if err != nil {
+		return result, fmt.Errorf("runtime check: %w", err)
 	}
 
 	return result, nil
@@ -156,15 +151,18 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 // Delay before the runtime check, so containers that crash on start have exited.
 var RuntimeSettle = 3 * time.Second
 
-// Lists the containers of the active services after RuntimeSettle. Containers of
-// inactive profiles come from manual runs and are not part of the deploy.
-func (executor *Executor) runtimeState(ctx context.Context, composeFiles []string) ([]ServiceStatus, error) {
-	select {
-	case <-time.After(RuntimeSettle):
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// Interval between runtime checks while health checks are starting.
+var HealthPoll = 2 * time.Second
+
+// Checks the containers of the active services after RuntimeSettle, and again while
+// a health check is starting. Containers of inactive profiles come from manual runs
+// and are not part of the deploy.
+func (executor *Executor) verifyRuntime(ctx context.Context, options DeployOptions) ([]ServiceStatus, error) {
+	start := time.Now()
+	if err := sleep(ctx, RuntimeSettle); err != nil {
+		return nil, err
 	}
-	command := executor.buildCommand(executor.remoteDir, composeFiles, "config", "--services")
+	command := executor.buildCommand(executor.remoteDir, options.ComposeFiles, "config", "--services")
 	stdout, stderr, err := executor.connection.Run(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("compose config --services: %w (stderr: %s)", err, strings.TrimSpace(stderr))
@@ -173,7 +171,58 @@ func (executor *Executor) runtimeState(ctx context.Context, composeFiles []strin
 	if len(names) == 0 {
 		return nil, nil
 	}
-	return executor.ps(ctx, composeFiles, names...)
+
+	output := options.HealthOutput
+	if output == nil {
+		output = io.Discard
+	}
+	waiting := map[string]bool{} // containers seen starting, by name
+	announced := false
+	for {
+		services, err := executor.ps(ctx, options.ComposeFiles, names...)
+		if err != nil {
+			return services, err
+		}
+		var starting []string
+		for _, service := range services {
+			if problem := service.Problem(); problem != "" {
+				return services, fmt.Errorf("service %q %s", service.Service, problem)
+			}
+			switch {
+			case strings.EqualFold(service.Health, "starting"):
+				starting = append(starting, service.Service)
+				waiting[service.Name] = true
+			case waiting[service.Name]:
+				fmt.Fprintf(output, "%s is healthy after %s\n", service.Service, time.Since(start).Round(time.Second)) //nolint:errcheck
+				delete(waiting, service.Name)
+			}
+		}
+		if len(starting) == 0 || options.HealthTimeout <= 0 {
+			return services, nil
+		}
+		if !announced {
+			announced = true
+			fmt.Fprintf(output, "Waiting for health checks: %s\n", strings.Join(slices.Compact(starting), ", ")) //nolint:errcheck
+		}
+		if time.Since(start) >= options.HealthTimeout {
+			return services, fmt.Errorf("service %q did not pass its health check within %s", starting[0], options.HealthTimeout)
+		}
+		if err := sleep(ctx, HealthPoll); err != nil {
+			return services, err
+		}
+	}
+}
+
+// Waits for duration, or returns the context error when ctx ends first.
+func sleep(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Copies the command's output to output as it arrives, or after it exits when

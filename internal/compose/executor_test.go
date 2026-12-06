@@ -19,33 +19,45 @@ import (
 
 func TestMain(m *testing.M) {
 	compose.RuntimeSettle = 0
+	compose.HealthPoll = time.Millisecond
 	os.Exit(m.Run())
 }
 
 // mock ssh.Connection
 
 type responder struct {
-	match  string // substring matched against the command
-	stdout string
-	stderr string
-	err    error
+	match    string // substring matched against the command
+	stdout   string
+	stderr   string
+	err      error
+	sequence []string // stdout of successive calls, used instead of stdout. The last one repeats.
 }
 
 type mockConn struct {
 	mu         sync.Mutex
 	responders []responder
-	runLog     []string // commands received, in order
-	uploadLog  []string // "<localPath> → <remotePath>"
+	calls      map[int]int // per responder index
+	runLog     []string    // commands received, in order
+	uploadLog  []string    // "<localPath> → <remotePath>"
 }
 
 func (mock *mockConn) Run(_ context.Context, command string) (string, string, error) {
 	mock.mu.Lock()
+	defer mock.mu.Unlock()
 	mock.runLog = append(mock.runLog, command)
-	mock.mu.Unlock()
-	for _, response := range mock.responders {
-		if strings.Contains(command, response.match) {
-			return response.stdout, response.stderr, response.err
+	for i, response := range mock.responders {
+		if !strings.Contains(command, response.match) {
+			continue
 		}
+		if len(response.sequence) > 0 {
+			if mock.calls == nil {
+				mock.calls = map[int]int{}
+			}
+			call := min(mock.calls[i], len(response.sequence)-1)
+			mock.calls[i]++
+			return response.sequence[call], response.stderr, response.err
+		}
+		return response.stdout, response.stderr, response.err
 	}
 	return "", "", nil
 }
@@ -1059,5 +1071,153 @@ func TestDeploy_RuntimeCheckWaitsForContainersToSettle(t *testing.T) {
 	defer cancel()
 	if _, err := executor.Deploy(ctx, bundle, options); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a cancelled deploy must stop waiting, got %v", err)
+	}
+}
+
+// Health checks
+
+func healthDeploy(t *testing.T, timeout time.Duration, psSequence ...string) (*mockConn, string, error) {
+	t.Helper()
+	conn := &mockConn{
+		responders: []responder{
+			{match: " config --services", stdout: "web\napi\n"},
+			{match: " config", stdout: "services: {}\n"},
+			{match: " ps ", sequence: psSequence},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	var output strings.Builder
+	_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{
+		ComposeFiles:  []string{"compose.yaml"},
+		HealthTimeout: timeout,
+		HealthOutput:  &output,
+	})
+	return conn, output.String(), err
+}
+
+func psCount(conn *mockConn) int {
+	count := 0
+	for _, command := range conn.runLog {
+		if strings.Contains(command, " ps ") {
+			count++
+		}
+	}
+	return count
+}
+
+const (
+	webStarting = `{"Name":"myapp-web-1","Service":"web","State":"running","Health":"starting"}`
+	webHealthy  = `{"Name":"myapp-web-1","Service":"web","State":"running","Health":"healthy"}`
+	apiStarting = `{"Name":"myapp-api-1","Service":"api","State":"running","Health":"starting"}`
+	apiHealthy  = `{"Name":"myapp-api-1","Service":"api","State":"running","Health":"healthy"}`
+)
+
+func TestDeploy_HealthCheckWaitsUntilHealthy(t *testing.T) {
+	conn, output, err := healthDeploy(t, time.Minute,
+		webStarting+"\n"+apiStarting,
+		webHealthy+"\n"+apiStarting,
+		webHealthy+"\n"+apiHealthy,
+	)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if got := psCount(conn); got != 3 {
+		t.Errorf("ps ran %d times, want 3", got)
+	}
+	want := "Waiting for health checks: web, api\nweb is healthy after 0s\napi is healthy after 0s\n"
+	if output != want {
+		t.Errorf("output = %q, want %q", output, want)
+	}
+}
+
+func TestDeploy_HealthCheckWithoutStartingContainersDoesNotWait(t *testing.T) {
+	conn, output, err := healthDeploy(t, time.Minute, webHealthy+"\n"+`{"Service":"api","State":"running"}`)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if got := psCount(conn); got != 1 {
+		t.Errorf("ps ran %d times, want 1", got)
+	}
+	if output != "" {
+		t.Errorf("expected no health output, got: %q", output)
+	}
+}
+
+func TestDeploy_HealthCheckBecomesUnhealthy(t *testing.T) {
+	_, _, err := healthDeploy(t, time.Minute,
+		webStarting,
+		`{"Name":"myapp-web-1","Service":"web","State":"running","Health":"unhealthy"}`,
+	)
+	if err == nil || err.Error() != `runtime check: service "web" is unhealthy` {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDeploy_HealthCheckWaitCatchesCrash(t *testing.T) {
+	_, _, err := healthDeploy(t, time.Minute,
+		webStarting+"\n"+`{"Name":"myapp-api-1","Service":"api","State":"running"}`,
+		webStarting+"\n"+`{"Name":"myapp-api-1","Service":"api","State":"restarting"}`,
+	)
+	if err == nil || !strings.Contains(err.Error(), `service "api" is in state "restarting"`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDeploy_HealthCheckTimeout(t *testing.T) {
+	conn, _, err := healthDeploy(t, 20*time.Millisecond, webStarting)
+	if err == nil || err.Error() != `runtime check: service "web" did not pass its health check within 20ms` {
+		t.Errorf("err = %v", err)
+	}
+	if got := psCount(conn); got < 2 {
+		t.Errorf("ps ran %d times, want a check after the first", got)
+	}
+}
+
+func TestDeploy_HealthTimeoutIncludesSettle(t *testing.T) {
+	compose.RuntimeSettle = 50 * time.Millisecond
+	t.Cleanup(func() { compose.RuntimeSettle = 0 })
+	conn, _, err := healthDeploy(t, 30*time.Millisecond, webStarting)
+	if err == nil || !strings.Contains(err.Error(), "did not pass its health check") {
+		t.Errorf("err = %v", err)
+	}
+	if got := psCount(conn); got != 1 {
+		t.Errorf("ps ran %d times, want 1: the timeout counts from the end of up", got)
+	}
+}
+
+func TestDeploy_ZeroHealthTimeoutSkipsWait(t *testing.T) {
+	conn, _, err := healthDeploy(t, 0, webStarting)
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if got := psCount(conn); got != 1 {
+		t.Errorf("ps ran %d times, want 1", got)
+	}
+}
+
+func TestDeploy_HealthCheckWaitStopsOnCancel(t *testing.T) {
+	compose.HealthPoll = time.Hour
+	t.Cleanup(func() { compose.HealthPoll = time.Millisecond })
+	conn := &mockConn{
+		responders: []responder{
+			{match: " config --services", stdout: "web\n"},
+			{match: " config", stdout: "services: {}\n"},
+			{match: " ps ", stdout: webStarting},
+		},
+	}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	result, err := executor.Deploy(ctx, bundle, compose.DeployOptions{
+		ComposeFiles:  []string{"compose.yaml"},
+		HealthTimeout: time.Minute,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a cancelled deploy must stop waiting, got %v", err)
+	}
+	if result == nil || len(result.Services) != 1 {
+		t.Errorf("expected the last observed services, got %+v", result)
 	}
 }
