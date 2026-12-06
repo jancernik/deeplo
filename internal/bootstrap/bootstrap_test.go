@@ -940,14 +940,15 @@ func TestAppliedConfig_RoundTrip(t *testing.T) {
 		},
 		Projects: []config.Project{
 			{
-				Name:         "myapp",
-				Repo:         "app",
-				RepoSubdir:   "apps/myapp",
-				ComposeFiles: []string{"compose.yml"},
-				Targets:      []string{"host-1"},
-				DeploySubdir: "myapp",
-				WatchPaths:   []string{"apps/myapp/**"},
-				PersistFiles: []string{".env"},
+				Name:          "myapp",
+				Repo:          "app",
+				RepoSubdir:    "apps/myapp",
+				ComposeFiles:  []string{"compose.yml"},
+				Targets:       []string{"host-1"},
+				DeploySubdir:  "myapp",
+				WatchPaths:    []string{"apps/myapp/**"},
+				PersistFiles:  []string{".env"},
+				HealthTimeout: 5 * time.Minute,
 			},
 		},
 	}
@@ -974,12 +975,12 @@ func TestAppliedConfig_Overwrite(t *testing.T) {
 	configV1 := &config.Config{
 		Hosts:    []config.Host{{Name: "h1", Address: "10.0.0.1", DeployDir: "/srv"}},
 		Repos:    []config.RepoConfig{{Name: "r1", URL: "git@github.com:org/repo.git", Branch: "main", TriggerMode: config.TriggerModeWebhook, PollInterval: 60 * time.Second}},
-		Projects: []config.Project{{Name: "p1", Repo: "r1", RepoSubdir: "apps/p1", ComposeFiles: []string{"compose.yml"}, Targets: []string{"h1"}, DeploySubdir: "p1", WatchPaths: []string{"apps/p1/**"}, PersistFiles: []string{".env"}}},
+		Projects: []config.Project{{Name: "p1", Repo: "r1", RepoSubdir: "apps/p1", ComposeFiles: []string{"compose.yml"}, Targets: []string{"h1"}, DeploySubdir: "p1", WatchPaths: []string{"apps/p1/**"}, PersistFiles: []string{".env"}, HealthTimeout: 5 * time.Minute}},
 	}
 	configV2 := &config.Config{
 		Hosts:    []config.Host{{Name: "h1", Address: "10.0.0.1", DeployDir: "/srv"}, {Name: "h2", Address: "10.0.0.2", DeployDir: "/srv"}},
 		Repos:    []config.RepoConfig{{Name: "r1", URL: "git@github.com:org/repo.git", Branch: "main", TriggerMode: config.TriggerModeWebhook, PollInterval: 60 * time.Second}},
-		Projects: []config.Project{{Name: "p1", Repo: "r1", RepoSubdir: "apps/p1", ComposeFiles: []string{"compose.yml"}, Targets: []string{"h1", "h2"}, DeploySubdir: "p1", WatchPaths: []string{"apps/p1/**"}, PersistFiles: []string{".env"}}},
+		Projects: []config.Project{{Name: "p1", Repo: "r1", RepoSubdir: "apps/p1", ComposeFiles: []string{"compose.yml"}, Targets: []string{"h1", "h2"}, DeploySubdir: "p1", WatchPaths: []string{"apps/p1/**"}, PersistFiles: []string{".env"}, HealthTimeout: 5 * time.Minute}},
 	}
 
 	if err := bootstrap.SaveAppliedConfig(dataPath, configV1); err != nil {

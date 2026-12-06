@@ -131,6 +131,31 @@ projects:
 			},
 		},
 		{
+			name: "health_timeout parsed from YAML",
+			content: `
+hosts:
+  - name: vm-docker-1
+    address: 10.0.0.21
+    deploy_dir: /srv/deeplo/apps
+repos:
+  - name: infra
+    url: git@github.com:myorg/infra.git
+    branch: main
+projects:
+  - name: paperless
+    repo: infra
+    repo_subdir: apps/paperless
+    targets:
+      - vm-docker-1
+    health_timeout: 90s
+`,
+			checkFunc: func(t *testing.T, config *Config) {
+				if got := config.Projects[0].HealthTimeout; got != 90*time.Second {
+					t.Errorf("health_timeout: got %v, want 90s", got)
+				}
+			},
+		},
+		{
 			name: "extra_files parsed from YAML",
 			content: `
 hosts:
@@ -618,6 +643,15 @@ func TestApplyDefaults(t *testing.T) {
 			},
 		},
 		{
+			name:  "unset health_timeout defaults to 5m",
+			input: Config{Projects: []Project{{Name: "p"}}},
+			check: func(t *testing.T, config *Config) {
+				if config.Projects[0].HealthTimeout != 5*time.Minute {
+					t.Errorf("health_timeout: got %v, want 5m", config.Projects[0].HealthTimeout)
+				}
+			},
+		},
+		{
 			name:  "explicit empty persist_files opts out (stays empty)",
 			input: Config{Projects: []Project{{Name: "p", PersistFiles: []string{}}}},
 			check: func(t *testing.T, config *Config) {
@@ -886,6 +920,14 @@ func TestValidate(t *testing.T) {
 				config.Projects[0].PersistFiles = []string{".env", "secrets/api.key"}
 			},
 			wantErrors: 0,
+		},
+		{
+			name: "project negative health_timeout",
+			mutate: func(config *Config) {
+				config.Projects[0].HealthTimeout = -time.Second
+			},
+			wantErrors:       1,
+			wantFieldPresent: "projects[0].health_timeout",
 		},
 		{
 			name: "project persist_files empty name",

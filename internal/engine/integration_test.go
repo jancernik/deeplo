@@ -491,3 +491,33 @@ func TestPullRedeployIntegration(t *testing.T) {
 		t.Errorf("run log lacks the pull sections:\n%s", runLog)
 	}
 }
+
+// A starting healthcheck holds the deploy until it passes, and the run log shows the wait.
+func TestHealthCheckWaitIntegration(t *testing.T) {
+	env := setupIntegration(t)
+	ctx := context.Background()
+	sha := commitFile(t, env.bareURL, "compose.yaml", `services:
+  svc:
+    image: busybox:latest
+    command: ["sh", "-c", "sleep 3 && touch /tmp/ready && sleep 300"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 1s
+`)
+
+	env.deployHandler(ctx, planner.RepoEvent{
+		Source: planner.TriggerWebhook, RepoName: "app-repo", Branch: "main", CommitSha: sha,
+	})
+	depl := waitDeploy(t, env.store, "app", "h1", sha, 3*time.Minute)
+	if depl.Status != state.StatusSuccess {
+		t.Fatalf("deploy status = %q, want success (err: %s)", depl.Status, depl.Error)
+	}
+	runLog, err := os.ReadFile(filepath.Join(env.bootstrapConfig.DataPath, "runs", depl.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := regexp.MustCompile(`(?s)\n--- docker compose up ---\n.*\n\n--- Health checks ---\nWaiting for health checks: svc\nsvc is healthy after [0-9]+s\n\[[0-9:]+Z\] Deploy succeeded`)
+	if !section.Match(runLog) {
+		t.Errorf("run log lacks the health check section:\n%s", runLog)
+	}
+}

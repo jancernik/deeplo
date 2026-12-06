@@ -406,3 +406,89 @@ func TestDeployIntegration_RuntimeCheckIgnoresInactiveProfiles(t *testing.T) {
 		t.Errorf("a stopped container of an inactive profile failed the deploy: %v", err)
 	}
 }
+
+// healthComposeYAML has a service whose health check passes after a few seconds.
+const healthComposeYAML = `services:
+  slow:
+    image: busybox:latest
+    command: ["sh", "-c", "sleep 4 && touch /tmp/ready && sleep 300"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 1s
+      retries: 30
+`
+
+// unhealthyComposeYAML has a service whose health check never passes.
+const unhealthyComposeYAML = `services:
+  broken:
+    image: busybox:latest
+    command: ["sleep", "300"]
+    healthcheck:
+      test: ["CMD", "false"]
+      interval: 1s
+      retries: 2
+`
+
+// deployYAML deploys a single compose file as project and removes it after the test.
+func deployYAML(t *testing.T, project, content string, options compose.DeployOptions) (*compose.DeployResult, error) {
+	t.Helper()
+	compose.HealthPoll = 200 * time.Millisecond
+	t.Cleanup(func() { compose.HealthPoll = time.Millisecond })
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+
+	executor := compose.NewExecutor(conn, t.TempDir(), project, slog.Default())
+	composeFile := filepath.Join(t.TempDir(), "compose.yaml")
+	if err := os.WriteFile(composeFile, []byte(content), 0644); err != nil {
+		t.Fatalf("write compose file: %v", err)
+	}
+	bundle := &compose.Bundle{Files: []compose.BundleFile{{LocalPath: composeFile, RemoteName: "compose.yaml"}}}
+	options.ComposeFiles = []string{"compose.yaml"}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := executor.Down(cleanCtx, options.ComposeFiles); err != nil {
+			t.Logf("compose down (cleanup): %v", err)
+		}
+	})
+
+	deployCtx, deployCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer deployCancel()
+	return executor.Deploy(deployCtx, bundle, options)
+}
+
+func TestDeployIntegration_WaitsForHealthCheck(t *testing.T) {
+	var output strings.Builder
+	result, err := deployYAML(t, "itest-health", healthComposeYAML, compose.DeployOptions{
+		HealthTimeout: time.Minute,
+		HealthOutput:  &output,
+	})
+	if err != nil {
+		t.Fatalf("Deploy: %v\n%s", err, output.String())
+	}
+	if len(result.Services) != 1 || result.Services[0].Health != "healthy" {
+		t.Errorf("expected the service to be healthy, got %+v", result.Services)
+	}
+	if !strings.Contains(output.String(), "Waiting for health checks: slow\n") ||
+		!strings.Contains(output.String(), "slow is healthy after ") {
+		t.Errorf("unexpected health output:\n%s", output.String())
+	}
+}
+
+func TestDeployIntegration_FailsUnhealthyService(t *testing.T) {
+	_, err := deployYAML(t, "itest-unhealthy", unhealthyComposeYAML, compose.DeployOptions{HealthTimeout: time.Minute})
+	if err == nil || err.Error() != `runtime check: service "broken" is unhealthy` {
+		t.Fatalf("expected the unhealthy service to fail the deploy, got: %v", err)
+	}
+}
+
+func TestDeployIntegration_HealthCheckTimeout(t *testing.T) {
+	_, err := deployYAML(t, "itest-health-timeout", healthComposeYAML, compose.DeployOptions{HealthTimeout: time.Second})
+	if err == nil || err.Error() != `runtime check: service "slow" did not pass its health check within 1s` {
+		t.Fatalf("expected the health check to time out, got: %v", err)
+	}
+}

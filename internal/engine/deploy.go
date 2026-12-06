@@ -269,15 +269,19 @@ func runDeploy(
 	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
 	pullOutput := &logSection{runLog: runLog, header: "--- docker compose pull ---"}
 	composeOutput := &logSection{runLog: runLog, header: "--- docker compose up ---"}
+	healthOutput := &logSection{runLog: runLog, header: "--- Health checks ---"}
 	result, err := executor.Deploy(ctx, bundle, compose.DeployOptions{
-		ComposeFiles: project.ComposeFiles,
-		PersistFiles: project.PersistFiles,
-		Pull:         event.Pull,
-		PullOutput:   pullOutput,
-		Output:       composeOutput,
+		ComposeFiles:  project.ComposeFiles,
+		PersistFiles:  project.PersistFiles,
+		Pull:          event.Pull,
+		PullOutput:    pullOutput,
+		Output:        composeOutput,
+		HealthTimeout: project.HealthTimeout,
+		HealthOutput:  healthOutput,
 	})
 	pullOutput.end()
 	composeOutput.end()
+	healthOutput.end()
 	if result != nil && result.Images != nil {
 		writeImageReport(runLog, result.Images)
 	}
