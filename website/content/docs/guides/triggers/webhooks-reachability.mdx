@@ -33,7 +33,7 @@ pwgen -s 64 1
 Store the secret in a file pointed to by `DEEPLO_GITHUB_WEBHOOK_SECRET_FILE`.
 
 <Callout type="warn">
-Set a webhook secret for any endpoint reachable from outside your network.
+The secret is required. Without it, the daemon does not serve `/webhooks/github`.
 </Callout>
 
 ## Add the GitHub webhook

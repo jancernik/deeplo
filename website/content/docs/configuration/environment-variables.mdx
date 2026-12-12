@@ -22,15 +22,15 @@ The Docker image already sets `DEEPLO_DATA_DIR` to `/var/lib/deeplo`.
 
 ### Config file
 
-| Variable                      | Default                  | Description                                                                                                                                                               |
-| ----------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEEPLO_CONFIG_FILE`          | `/etc/deeplo/config.yml` | Path to the local config file                                                                                                                                             |
-| `DEEPLO_CONFIG_WATCH`         | `false`                  | Watch the local config file and reload valid changes. In Docker, see the [bind-mount note](./config-file/config-sources.mdx#automatic-reloads).                            |
-| `DEEPLO_CONFIG_REPO_URL`      | -                        | Git clone URL of the config repo. When set, the config is read from git. See [Config sources](./config-file/config-sources.mdx).                                          |
-| `DEEPLO_CONFIG_REPO_BRANCH`   | `main`                   | Branch to track in the config repo                                                                                                                                        |
-| `DEEPLO_CONFIG_REPO_FILE`     | `config.yml`             | File path within the config repo                                                                                                                                          |
-| `DEEPLO_CONFIG_REPO_MODE`     | `poll`                   | How config repo changes are detected: `poll`, `webhook`, or `hybrid`                                                                                                      |
-| `DEEPLO_CONFIG_REPO_INTERVAL` | `60s`                    | How often to check for config changes in poll or hybrid mode                                                                                                              |
+| Variable                      | Default                  | Description                                                                                                                                     |
+| ----------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEEPLO_CONFIG_FILE`          | `/etc/deeplo/config.yml` | Path to the local config file                                                                                                                   |
+| `DEEPLO_CONFIG_WATCH`         | `false`                  | Watch the local config file and reload valid changes. In Docker, see the [bind-mount note](./config-file/config-sources.mdx#automatic-reloads). |
+| `DEEPLO_CONFIG_REPO_URL`      | -                        | Git clone URL of the config repo. When set, the config is read from git. See [Config sources](./config-file/config-sources.mdx).                |
+| `DEEPLO_CONFIG_REPO_BRANCH`   | `main`                   | Branch to track in the config repo                                                                                                              |
+| `DEEPLO_CONFIG_REPO_FILE`     | `config.yml`             | File path within the config repo                                                                                                                |
+| `DEEPLO_CONFIG_REPO_MODE`     | `poll`                   | How config repo changes are detected: `poll`, `webhook`, or `hybrid`                                                                            |
+| `DEEPLO_CONFIG_REPO_INTERVAL` | `60s`                    | How often to check for config changes in poll or hybrid mode                                                                                    |
 
 ### Data and SSH
 
