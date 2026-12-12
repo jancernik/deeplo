@@ -37,6 +37,7 @@ import (
 	"github.com/jancernik/deeplo/internal/ssh"
 	"github.com/jancernik/deeplo/internal/state"
 	"github.com/jancernik/deeplo/internal/utils"
+	"github.com/jancernik/deeplo/internal/webhook"
 )
 
 type App struct {
@@ -294,7 +295,7 @@ func (app *App) Run(ctx context.Context) error {
 		fmt.Fprintln(w, "ok") //nolint:errcheck
 	})
 
-	onPush := engine.MakeWebhookPushHandler(getConfig, app.store, app.deployHandler, reloadConfigRepo, app.logger)
+	onPush := webhookPushHandler(app.env, configRepoFullName, getConfig, app.store, app.deployHandler, reloadConfigRepo, app.reloader.Reload, app.logger)
 	if err := providers.RegisterWebhooks(mux, app.env, getConfig(), opsCtx, onPush, app.logger); err != nil {
 		return fmt.Errorf("register webhooks: %w", err)
 	}
@@ -568,9 +569,63 @@ func isConfigRepo(repoName, configRepoFullName string, repos []config.RepoConfig
 		return false
 	}
 	for _, repo := range repos {
-		if repo.Name == repoName && engine.RepoFullName(repo.URL) == configRepoFullName {
+		if repo.Name == repoName && strings.EqualFold(engine.RepoFullName(repo.URL), configRepoFullName) {
 			return true
 		}
 	}
 	return false
+}
+
+// Returns the push webhook handler. A config repo that reloads on webhooks gets its
+// own handler, so its pushes reload the config even when it is not under repos.
+func webhookPushHandler(
+	env *bootstrap.Config,
+	configRepoFullName string,
+	getConfig func() *config.Config,
+	store *state.FileStore,
+	deployHandler func(context.Context, planner.RepoEvent),
+	reloadConfigRepo func(ctx context.Context, repoName string) error,
+	reload func(context.Context) error,
+	logger *slog.Logger,
+) func(context.Context, webhook.PushEvent) {
+	if configRepoFullName == "" || env.ConfigRepoMode == "poll" {
+		return engine.MakeWebhookPushHandler(getConfig, store, deployHandler, reloadConfigRepo, logger)
+	}
+	deploys := engine.MakeWebhookPushHandler(getConfig, store, deployHandler, nil, logger)
+	return configRepoPushHandler(configRepoFullName, env.ConfigRepoBranch, getConfig, reload, deploys, logger)
+}
+
+// Reloads the config on a push to the config repo's branch, whether or not the repo
+// also deploys projects. Pushes for deploy repos then go to deploys. A failed reload
+// defers the deploys until the config is valid.
+func configRepoPushHandler(
+	fullName, branch string,
+	getConfig func() *config.Config,
+	reload func(context.Context) error,
+	deploys func(context.Context, webhook.PushEvent),
+	logger *slog.Logger,
+) func(context.Context, webhook.PushEvent) {
+	return func(ctx context.Context, push webhook.PushEvent) {
+		if !strings.EqualFold(push.RepoFullName, fullName) {
+			deploys(ctx, push)
+			return
+		}
+		if push.Branch == branch {
+			if err := reload(ctx); err != nil {
+				logger.Warn("config repo reload failed, keeping the current config",
+					"repo_full_name", push.RepoFullName, "err", err)
+				return
+			}
+		}
+		for _, repo := range getConfig().Repos {
+			if strings.EqualFold(engine.RepoFullName(repo.URL), fullName) {
+				deploys(ctx, push)
+				return
+			}
+		}
+		if push.Branch != branch {
+			logger.Debug("push to another branch of the config repo, skipping",
+				"branch", push.Branch, "config_branch", branch)
+		}
+	}
 }
