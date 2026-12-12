@@ -98,3 +98,7 @@ By default, the GitHub environment name is the project name. Use `DEEPLO_GITHUB_
 | `DEEPLO_GITHUB_ENVIRONMENT=homelab`   | `homelab/nginx`      | `deeplo/homelab/nginx`      |
 | `DEEPLO_GITHUB_ENVIRONMENT_HOST=true` | `vm-1/nginx`         | `deeplo/vm-1/nginx`         |
 | Both set                              | `homelab/vm-1/nginx` | `deeplo/homelab/vm-1/nginx` |
+
+## GitHub Enterprise
+
+Set `DEEPLO_GITHUB_API_URL` to the API of your instance: `https://ghe.example.com/api/v3` for GitHub Enterprise Server, or `https://api.acme.ghe.com` for GitHub Enterprise Cloud with data residency. Only repos on that instance are reported.

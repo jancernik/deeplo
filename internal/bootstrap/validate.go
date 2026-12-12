@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -46,6 +47,11 @@ func (env *Config) Validate() []ValidationError {
 		// Browsers cap cookie lifetimes at 400 days.
 		if env.DashboardSessionDays < 1 || env.DashboardSessionDays > 400 {
 			add("DEEPLO_DASHBOARD_SESSION_DAYS", "must be 1–400, got %d", env.DashboardSessionDays)
+		}
+	}
+	if env.GitHubAPIURL != "" {
+		if parsed, err := url.Parse(env.GitHubAPIURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			add("DEEPLO_GITHUB_API_URL", "must be an http or https URL, got %q", env.GitHubAPIURL)
 		}
 	}
 	if env.UnixSocket != "" && !strings.HasSuffix(env.UnixSocket, ".sock") {

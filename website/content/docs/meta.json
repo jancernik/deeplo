@@ -17,6 +17,8 @@
     "./configuration/repository-layout",
     "---Reference---",
     "./reference/cli-reference",
-    "./reference/known-limitations"
+    "./reference/known-limitations",
+    "---Contributing---",
+    "./contributing/dev-environment"
   ]
 }

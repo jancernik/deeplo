@@ -1,0 +1,618 @@
+#!/usr/bin/env bash
+# Local end-to-end environment for deeplo. Run dev/dev help for the commands.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")" && pwd)"
+repo="$(dirname "$root")"
+state="$root/.state"
+project=deeplo-dev
+
+# Git and SSH settings from the host's environment would reach past the isolated clones.
+unset GIT_DIR GIT_WORK_TREE GIT_SSH GIT_SSH_COMMAND SSH_AUTH_SOCK
+# The containers read .state as other users. Secrets and keys are written private.
+umask 022
+
+die() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+info() { printf '%s\n' "$*"; }
+
+load_settings() {
+	mode=dev
+	config="file"
+	vms=2
+	port_base="${DEEPLO_DEV_PORT_BASE:-18400}"
+	if [[ -f "$state/settings" ]]; then
+		# shellcheck source=/dev/null
+		source "$state/settings"
+	fi
+	export DEV_HTTP_PORT=$((port_base + 70))
+	export DEV_DASHBOARD_PORT=$((port_base + 71))
+	export DEV_FORGE_SSH_PORT=$((port_base + 22))
+	export DEV_FORGE_WEB_PORT=$((port_base + 80))
+}
+
+save_settings() {
+	printf 'mode=%s\nconfig=%s\nvms=%s\nport_base=%s\n' "$mode" "$config" "$vms" "$port_base" >"$state/settings"
+}
+
+compose() {
+	local files=(-f "$root/compose.yml" -f "$root/compose.$mode.yml")
+	[[ -f "$state/compose.vms.yml" ]] && files+=(-f "$state/compose.vms.yml")
+	docker compose -p "$project" "${files[@]}" "$@"
+}
+
+vm_names() {
+	local i
+	for ((i = 1; i <= vms; i++)); do
+		printf 'vm-%d\n' "$i"
+	done
+}
+
+# Runs git in a clone under .state without the host's git config, ignore file, SSH config
+# or agent.
+git_in() {
+	local clone="$1"
+	shift
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_SSH_COMMAND="$(ssh_command)" \
+		git -c core.excludesFile=/dev/null -C "$state/$clone" "$@"
+}
+
+# Pushes a clone's branch. "quiet" hides the forge's push output.
+push() {
+	local output
+	output="$(git_in "$1" push -q -u origin main 2>&1)" || die "Pushing $1 failed: $output"
+	[[ -z "$output" || "${2:-}" == quiet ]] || printf '%s\n' "$output"
+}
+
+# Commits only the given files of a clone and pushes. Returns 1 when they did not change.
+commit_push() {
+	local clone="$1" message="$2"
+	shift 2
+	git_in "$clone" add -- "$@" || die "git add failed in $clone."
+	git_in "$clone" diff --cached --quiet -- "$@" && return 1
+	git_in "$clone" commit -qm "$message" -- "$@" || die "git commit failed in $clone."
+	push "$clone"
+}
+
+# Gives a new clone its first commit, and pushes it until the forge has the branch.
+# Later edits in the clone are left to the user.
+seed_repo() {
+	local clone="$1" message="$2"
+	if ! git_in "$clone" rev-parse -q --verify HEAD >/dev/null; then
+		git_in "$clone" add -A || die "git add failed in $clone."
+		git_in "$clone" commit -qm "$message" || die "git commit failed in $clone."
+	fi
+	git_in "$clone" ls-remote -q --exit-code origin main >/dev/null || push "$clone" quiet
+}
+
+ssh_command() {
+	printf "ssh -F /dev/null -i '%s' -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile='%s' -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR" \
+		"$state/dev_key" "$state/known_hosts"
+}
+
+check_prerequisites() {
+	local tool
+	for tool in docker git go make ssh ssh-keygen curl; do
+		command -v "$tool" >/dev/null || die "$tool is required."
+	done
+	docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required."
+	[[ "$(docker info --format '{{.CgroupVersion}}')" == 2 ]] || die "Docker must use cgroup v2."
+	# Compose secrets are bind mounts, so the image's user must own them, as in the Docker guide.
+	if [[ "$mode" == image && "$(id -u)" != 1000 ]]; then
+		die "Image mode needs uid 1000, the uid of the image's deeplo user. Use --mode dev."
+	fi
+}
+
+build_images() {
+	info "Building images..."
+	local image images=(machine target forge)
+	case "$mode" in
+	dev) images+=(orchestrator) ;;
+	native) images+=(native) ;;
+	esac
+	for image in "${images[@]}"; do
+		docker build -q --label "$project" -t "deeplo-dev-$image" "$root/images/$image" >/dev/null
+	done
+}
+
+build_binary() {
+	make -s -C "$repo" build BIN="$state/bin/deeplo" VERSION="$(dev_version)"
+}
+
+dev_version() { git -C "$repo" describe --tags --always --dirty | sed 's/^v//'; }
+
+build_image() {
+	docker build -q --label "$project" --build-arg "VERSION=$(dev_version)" -t deeplo-dev-deeplo "$repo" >/dev/null
+}
+
+build_forge() {
+	(cd "$repo" && CGO_ENABLED=0 go build -trimpath -o "$state/bin/forge" ./dev/forge)
+}
+
+secret() {
+	[[ -f "$state/secrets/$1" ]] || (umask 077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$state/secrets/$1")
+}
+
+init_state() {
+	mkdir -p "$state/secrets" "$state/bin"
+	[[ -f "$state/secrets/deploy_key" ]] ||
+		ssh-keygen -q -t ed25519 -N "" -C deeplo-dev -f "$state/secrets/deploy_key"
+	[[ -f "$state/dev_key" ]] || ssh-keygen -q -t ed25519 -N "" -C deeplo-dev-push -f "$state/dev_key"
+	secret dashboard_token
+	secret webhook_secret
+	secret github_token
+	touch "$state/known_hosts"
+	save_settings
+}
+
+# The deploy dirs share the VM's lifetime with its Docker data, so containers never restart
+# without their bind mount sources, which Docker would recreate as root-owned dirs.
+write_vms_compose() {
+	local name i
+	{
+		echo "services:"
+		for ((i = 1; i <= vms; i++)); do
+			name="vm-$i"
+			cat <<YAML
+  $name:
+    image: deeplo-dev-target
+    container_name: deeplo-dev-$name
+    hostname: $name
+    privileged: true
+    cgroup: private
+    tmpfs: [/run, /run/lock]
+    volumes:
+      - $name-docker:/var/lib/docker
+      - $name-containerd:/var/lib/containerd
+      - $name-hostkeys:/etc/ssh/hostkeys
+      - $name-apps:/srv/apps
+    ports:
+      - "127.0.0.1:$((port_base + 100 + i)):8080"
+YAML
+		done
+		echo "volumes:"
+		for ((i = 1; i <= vms; i++)); do
+			printf '  vm-%d-%s:\n' "$i" docker "$i" containerd "$i" hostkeys "$i" apps
+		done
+	} >"$state/compose.vms.yml"
+}
+
+config_file() {
+	if [[ "$config" == repo ]]; then echo "$state/deeplo-config/config.yml"; else echo "$state/config.yml"; fi
+}
+
+# Writes the starting config once. From then on it is edited like on a server: up --vms
+# adds machines, and the config decides which ones get deploys.
+write_config() {
+	local file name
+	file="$(config_file)"
+	[[ -f "$file" ]] || write_config_file "$file"
+	if [[ "$config" == repo ]]; then
+		seed_repo deeplo-config "add the config"
+	fi
+	for name in $(vm_names); do
+		grep -q "address: $name$" "$file" || info "$name is not in the config yet. Add it to hosts: to deploy to it."
+	done
+}
+
+write_config_file() {
+	local all
+	all="$(vm_names | paste -sd, | sed 's/,/, /g')"
+	{
+		echo "hosts:"
+		vm_names | while read -r name; do
+			printf '  - name: %s\n    address: %s\n    deploy_dir: /srv/apps\n' "$name" "$name"
+		done
+		cat <<YAML
+
+repos:
+  - name: apps
+    url: git@forge:acme/apps.git
+    trigger_mode: hybrid
+    poll_interval: 60s
+
+projects:
+  - name: web
+    repo: apps
+    repo_subdir: web
+    extra_files: [version, .env]
+    targets: [$all]
+  - name: api
+    repo: apps
+    repo_subdir: api
+    extra_files: [Dockerfile, version]
+    targets: [vm-1]
+  - name: worker
+    repo: apps
+    repo_subdir: worker
+    extra_files: [.env]
+    targets: [vm-$vms]
+YAML
+	} >"$1"
+}
+
+# Where each mode puts the secrets: copied by the dev entrypoint or by native_install, or
+# mounted as Compose secrets. The paths belong to the dev environment, not to deeplo.
+secrets_dir() {
+	case "$mode" in
+	image) echo /run/secrets ;;
+	native) echo /etc/deeplo-dev ;;
+	*) echo /etc/deeplo ;;
+	esac
+}
+
+write_env() {
+	local secrets
+	secrets="$(secrets_dir)"
+	if [[ "$config" == repo ]]; then
+		printf 'DEEPLO_CONFIG_REPO_URL=git@forge:acme/deeplo-config.git\nDEEPLO_CONFIG_REPO_MODE=hybrid\nDEEPLO_CONFIG_REPO_INTERVAL=15s\n'
+	else
+		printf 'DEEPLO_CONFIG_FILE=/state/config.yml\nDEEPLO_CONFIG_WATCH=true\n'
+	fi >"$state/orchestrator.env"
+	cat >>"$state/orchestrator.env" <<ENV
+DEEPLO_DATA_DIR=/var/lib/deeplo
+DEEPLO_SSH_KNOWN_HOSTS=/var/lib/deeplo/known_hosts
+DEEPLO_SSH_PRIVATE_KEY_FILE=$secrets/deploy_key
+DEEPLO_UNIX_SOCKET=/run/deeplo/deeplo.sock
+DEEPLO_DASHBOARD=true
+DEEPLO_DASHBOARD_TOKEN_FILE=$secrets/dashboard_token
+DEEPLO_PUBLIC_URL=http://127.0.0.1:$DEV_HTTP_PORT
+DEEPLO_DASHBOARD_URL=http://127.0.0.1:$DEV_DASHBOARD_PORT
+DEEPLO_GITHUB_WEBHOOK_SECRET_FILE=$secrets/webhook_secret
+DEEPLO_GITHUB_TOKEN_FILE=$secrets/github_token
+DEEPLO_GITHUB_API_URL=http://forge:8480/api/v3
+DEEPLO_GITHUB_ENVIRONMENT_HOST=true
+ENV
+	[[ "$mode" == native ]] && echo "DEEPLO_ADMIN_GROUP=admin" >>"$state/orchestrator.env"
+	return 0
+}
+
+# Waits until systemd finished booting the machine. Its bus is not up right after the start.
+wait_machine() {
+	local container="deeplo-dev-$1" status i
+	for ((i = 0; i < 120; i++)); do
+		status="$(docker exec "$container" systemctl is-system-running --wait 2>/dev/null)" || true
+		case "$status" in
+		running) return ;;
+		degraded) die "$1 booted with failed units: $(docker exec "$container" systemctl --failed --no-legend)" ;;
+		esac
+		sleep 1
+	done
+	die "$1 did not boot."
+}
+
+wait_daemon() {
+	local i
+	for ((i = 0; i < 60; i++)); do
+		curl -fs "http://127.0.0.1:$DEV_HTTP_PORT/health" >/dev/null && return
+		sleep 0.5
+	done
+	die "The daemon did not start. Run dev/dev logs to see why."
+}
+
+authorize_targets() {
+	local name
+	for name in $(vm_names); do
+		docker exec -i "deeplo-dev-$name" sh -c \
+			'install -d -m 700 -o deploy -g deploy /home/deploy/.ssh &&
+			cat >/home/deploy/.ssh/authorized_keys &&
+			chown deploy:deploy /home/deploy/.ssh/authorized_keys' <"$state/secrets/deploy_key.pub"
+	done
+}
+
+install_hook() {
+	printf '#!/bin/sh\nexec /opt/deeplo-dev/bin/forge hook\n' | docker exec -i -u git deeplo-dev-forge sh -c \
+		"cat >/srv/git/$1/hooks/post-receive && chmod +x /srv/git/$1/hooks/post-receive"
+}
+
+authorize_forge() {
+	cat "$state/secrets/deploy_key.pub" "$state/dev_key.pub" | docker exec -i deeplo-dev-forge sh -c \
+		'install -d -m 700 -o git -g git /srv/git/.ssh &&
+		cat >/srv/git/.ssh/authorized_keys &&
+		chown git:git /srv/git/.ssh/authorized_keys'
+}
+
+# Creates acme/<name>.git on the forge when missing, and keeps a clone of it in .state.
+# A new repo starts with the files of the source directory, when given.
+ensure_repo() {
+	local name="$1" source="${2:-}"
+	local url="ssh://git@127.0.0.1:$DEV_FORGE_SSH_PORT/srv/git/acme/$name.git"
+	if [[ ! -d "$state/$name/.git" ]]; then
+		if docker exec deeplo-dev-forge test -d "/srv/git/acme/$name.git"; then
+			git_in . clone -q "$url" "$name"
+		else
+			docker exec -u git deeplo-dev-forge git init -q --bare -b main "/srv/git/acme/$name.git"
+			install_hook "acme/$name.git"
+			mkdir -p "$state/$name"
+			[[ -n "$source" ]] && cp -R "$source/." "$state/$name/"
+			git_in "$name" init -q -b main
+		fi
+		git_in "$name" config user.name "deeplo dev"
+		git_in "$name" config user.email dev@deeplo.invalid
+		git_in "$name" config core.sshCommand "$(ssh_command)"
+	fi
+	git_in "$name" remote set-url origin "$url" 2>/dev/null || git_in "$name" remote add origin "$url"
+}
+
+seed_forge() {
+	authorize_forge
+	ensure_repo apps "$root/apps"
+	# The first push happens before the daemon is up, so the forge reports a failed webhook.
+	seed_repo apps "add sample apps"
+	[[ "$config" == repo ]] && ensure_repo deeplo-config
+	write_config
+}
+
+# Follows the native install guide: install.sh with the current binary, the env file it
+# reports, then the service. Secrets go to a directory of the dev environment, readable
+# by the service's group.
+native_install() {
+	docker exec -u admin -w /home/admin -e DEEPLO_LOCAL_BIN=/state/bin \
+		deeplo-dev-orchestrator sh /opt/deeplo-dev/scripts/install.sh >/dev/null
+	docker exec deeplo-dev-orchestrator sh -c '
+		install -d -m 750 -g deeplo /etc/deeplo-dev
+		install -m 640 -g deeplo /state/secrets/deploy_key /state/secrets/dashboard_token \
+			/state/secrets/webhook_secret /state/secrets/github_token /etc/deeplo-dev/
+		install -m 644 /state/orchestrator.env "$(deeplo env path)"'
+	docker exec -u admin deeplo-dev-orchestrator sh -c \
+		'deeplo service enable >/dev/null && deeplo service restart >/dev/null'
+}
+
+cmd_up() {
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--vms)
+			[[ "${2:-}" =~ ^[1-9]$ ]] || die "--vms takes a number from 1 to 9."
+			vms="$2"
+			shift 2
+			;;
+		--mode)
+			[[ "${2:-}" =~ ^(dev|image|native)$ ]] || die "--mode takes dev, image or native."
+			mode="$2"
+			shift 2
+			;;
+		--config)
+			[[ "${2:-}" =~ ^(file|repo)$ ]] || die "--config takes file or repo."
+			config="$2"
+			shift 2
+			;;
+		*) die "Unknown option: $1" ;;
+		esac
+	done
+	check_prerequisites
+	init_state
+	build_images
+	build_binary
+	[[ "$mode" == image ]] && build_image
+	build_forge
+	write_vms_compose
+	write_env
+	local name names
+	mapfile -t names < <(vm_names)
+	# The daemon starts last, so its first fetch finds the keys in place.
+	compose up -d --remove-orphans --quiet-pull "${names[@]}"
+	# Recreated, so a rebuilt binary from .state/bin runs.
+	compose up -d --force-recreate --quiet-pull forge
+	for name in "${names[@]}"; do
+		wait_machine "$name"
+	done
+	authorize_targets
+	seed_forge
+	if [[ "$mode" == dev ]]; then
+		compose up -d --force-recreate --quiet-pull orchestrator
+	else
+		compose up -d --quiet-pull orchestrator
+	fi
+	if [[ "$mode" == native ]]; then
+		wait_machine orchestrator
+		native_install
+	fi
+	wait_daemon
+	cmd_open
+}
+
+cmd_down() { compose stop; }
+
+cmd_status() {
+	compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
+}
+
+cmd_reset() {
+	local hard=false
+	[[ "${1:-}" == --hard ]] && hard=true
+	compose down --volumes --remove-orphans
+	docker volume ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker volume rm >/dev/null
+	rm -rf "$state"
+	if $hard; then
+		docker image ls -q --filter "label=$project" | xargs -r docker image rm -f >/dev/null
+		info "Removed the environment, its state and its images."
+	else
+		info "Removed the environment and its state. Images are kept."
+	fi
+}
+
+cmd_reload() {
+	case "$mode" in
+	image)
+		build_image
+		compose --progress quiet up -d orchestrator
+		;;
+	native)
+		build_binary
+		native_install
+		;;
+	*)
+		build_binary
+		docker restart deeplo-dev-orchestrator >/dev/null
+		;;
+	esac
+	wait_daemon
+	info "Reloaded $(cmd_cli version)"
+}
+
+# Reloads when a file of the checkout changes, outside the website and generated files.
+cmd_watch() {
+	local stamp="$state/watch.stamp"
+	touch "$stamp"
+	info "Watching for changes. Ctrl-C stops."
+	while sleep 1; do
+		if [[ -n "$(find "$repo" \( -path "$repo/.git" -o -path "$repo/website" -o -path "$repo/bin" \
+			-o -path "$state" \) -prune -o -type f -newer "$stamp" -print -quit)" ]]; then
+			touch "$stamp"
+			# A subprocess keeps set -e, so a failed build stops that reload only.
+			"$root/dev" reload || info "Reload failed."
+		fi
+	done
+}
+
+# Native mode uses the CLI as a user in the admin group, like on a server.
+cli_user() {
+	if [[ "$mode" == native ]]; then echo admin; else echo deeplo; fi
+}
+
+cmd_cli() {
+	local tty=()
+	[[ -t 0 && -t 1 ]] && tty=(-t)
+	docker exec -i "${tty[@]}" -u "$(cli_user)" deeplo-dev-orchestrator deeplo "$@"
+}
+
+cmd_logs() {
+	local name="${1:-orchestrator}"
+	if [[ "$name" == orchestrator && "$mode" == native ]]; then
+		cmd_cli service logs -f -n 100
+	else
+		docker logs -f --tail 100 "deeplo-dev-$name"
+	fi
+}
+
+cmd_open() {
+	local i
+	info "Dashboard:  http://127.0.0.1:$DEV_DASHBOARD_PORT"
+	info "Token:      $(cat "$state/secrets/dashboard_token")"
+	info "Apps repo:  $state/apps (commit, then git push)"
+	if [[ "$config" == repo ]]; then
+		info "Config:     $(config_file) (commit, then git push)"
+	else
+		info "Config:     $(config_file) (reloads on save)"
+	fi
+	info "Forge:      http://127.0.0.1:$DEV_FORGE_WEB_PORT (webhooks and GitHub API calls)"
+	for ((i = 1; i <= vms; i++)); do
+		info "web on vm-$i: http://127.0.0.1:$((port_base + 100 + i))"
+	done
+}
+
+# Bumps an app's version file and pushes.
+cmd_push() {
+	local app="${1:-web}" file
+	file="$state/apps/$app/version"
+	[[ -d "$state/apps/$app" ]] || die "No app named $app."
+	echo $(($(cat "$file" 2>/dev/null || echo 0) + 1)) >"$file"
+	commit_push apps "bump $app to $(cat "$file")" "$app/version"
+	info "Pushed $app version $(cat "$file") ($(git_in apps rev-parse --short HEAD))."
+}
+
+# Replaces an app's .env with the given variables, none restoring the defaults, and pushes.
+set_app_env() {
+	local app="$1" message="$2" file="$state/apps/$1/.env"
+	shift 2
+	[[ -f "$file" ]] || die "Scenarios work on the apps with a .env: web, worker."
+	if (($#)); then printf '%s\n' "$@" >"$file"; else : >"$file"; fi
+	if commit_push apps "$message" "$app/.env"; then
+		info "Pushed: $message"
+	else
+		info "$app already has these settings."
+	fi
+}
+
+cmd_offline() {
+	local name="${1:-vm-2}"
+	docker pause "deeplo-dev-$name" >/dev/null
+	info "$name is frozen, so SSH to it times out. dev/dev online $name resumes it."
+}
+
+cmd_online() { docker unpause "deeplo-dev-${1:-vm-2}" >/dev/null; }
+
+cmd_rotate_hostkey() {
+	local name="${1:-vm-1}"
+	docker exec "deeplo-dev-$name" sh -c 'key=/etc/ssh/hostkeys/ssh_host_ed25519_key &&
+		rm -f "$key" "$key.pub" && ssh-keygen -q -t ed25519 -N "" -f "$key" && systemctl restart ssh'
+	info "$name has a new host key, which the daemon refuses. dev/dev trust $name accepts it."
+}
+
+known_hosts() { sed -n 's/^DEEPLO_SSH_KNOWN_HOSTS=//p' "$state/orchestrator.env"; }
+
+# Forgets a VM's host key in the daemon's known_hosts, so it accepts the next one.
+cmd_trust() {
+	local name="${1:-vm-1}"
+	docker exec -u deeplo deeplo-dev-orchestrator ssh-keygen -q -R "$name" -f "$(known_hosts)" >/dev/null
+	info "The daemon accepts the next host key of $name."
+}
+
+cmd_shell() {
+	local name="${1:-vm-1}" user=root
+	[[ "$name" == orchestrator && "$mode" == native ]] && user="admin"
+	docker exec -it -u "$user" "deeplo-dev-$name" bash
+}
+
+cmd_help() {
+	cat <<'HELP'
+Usage: dev/dev <command>
+
+  up [--mode M] [--config C] [--vms N]
+                    Build and start the environment. Modes: dev (default), image
+                    (the repo Dockerfile), native (scripts/install.sh and systemd).
+                    Config: file (default) or repo (a git repo on the forge).
+                    The options are remembered.
+  down              Stop the environment, keeping its state
+  status            List the containers
+  reload            Rebuild deeplo from this checkout and restart the daemon. Image
+                    mode rebuilds the image, native mode reruns the installer.
+  watch             Reload whenever a file of the checkout changes
+  cli <args>        Run the deeplo CLI in the orchestrator
+  logs [name]       Follow a container's logs (default: orchestrator)
+  open              Print the dashboard URL, token and app URLs
+  push [app]        Bump an app's version and push it (default: web)
+  break [app]       Push an image tag that does not exist (web, worker)
+  unhealthy [app]   Push a healthcheck that always fails (web)
+  slow [app] [s]    Push a start delay, 20s by default (web)
+  fix [app]         Push the default settings again
+  offline [vm]      Freeze a VM, so SSH to it times out (default: vm-2)
+  online [vm]       Resume a frozen VM
+  rotate-hostkey [vm]
+                    Give a VM a new SSH host key (default: vm-1)
+  trust [vm]        Make the daemon accept the VM's new host key
+  e2e [--mode M]    Reset, start and check the main deploy flows end to end
+  shell [name]      Open a shell in a container (default: vm-1)
+  reset [--hard]    Remove the containers, volumes and state (--hard: images too)
+HELP
+}
+
+load_settings
+command="${1:-help}"
+[[ $# -gt 0 ]] && shift
+case "$command" in
+up) cmd_up "$@" ;;
+down) cmd_down ;;
+status) cmd_status ;;
+reload) cmd_reload ;;
+watch) cmd_watch ;;
+cli) cmd_cli "$@" ;;
+logs) cmd_logs "$@" ;;
+open) cmd_open ;;
+push) cmd_push "$@" ;;
+break) set_app_env "${1:-web}" "break ${1:-web}" TAG=no-such-tag ;;
+unhealthy) set_app_env "${1:-web}" "make ${1:-web} unhealthy" HEALTH=false ;;
+slow) set_app_env "${1:-web}" "start ${1:-web} after ${2:-20}s" "START_DELAY=${2:-20}" ;;
+fix) set_app_env "${1:-web}" "fix ${1:-web}" ;;
+offline) cmd_offline "$@" ;;
+online) cmd_online "$@" ;;
+rotate-hostkey) cmd_rotate_hostkey "$@" ;;
+trust) cmd_trust "$@" ;;
+e2e) exec "$root/e2e" "$@" ;;
+shell) cmd_shell "$@" ;;
+reset) cmd_reset "$@" ;;
+*) cmd_help ;;
+esac
