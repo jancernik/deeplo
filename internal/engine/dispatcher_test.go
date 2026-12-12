@@ -357,8 +357,10 @@ func TestDispatch_ChangedSettingsDoNotJoin(t *testing.T) {
 			fixture.waitStatus(t, redeploy.ID, state.StatusSuccess)
 			fixture.dialer.mutex.Lock()
 			defer fixture.dialer.mutex.Unlock()
+			// Runs queued together on one host may start in either order.
 			want := []string{"old.example", newConfig.Hosts[0].Address}
-			if !slices.Equal(fixture.dialer.addresses, want) {
+			slices.Sort(want)
+			if dialed := slices.Sorted(slices.Values(fixture.dialer.addresses)); !slices.Equal(dialed, want) {
 				t.Errorf("dialed %q, want %q", fixture.dialer.addresses, want)
 			}
 		})
