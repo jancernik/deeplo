@@ -14,21 +14,25 @@ import (
 )
 
 func AuthorizeCmd() *cobra.Command {
-	return &cobra.Command{
+	var configFile string
+	cmd := &cobra.Command{
 		Use:   "authorize [host...]",
 		Short: "Install the deploy public key on target hosts",
 		Long: `Install deeplo's deploy public key into the authorized_keys of
 each target host, so the daemon can connect over SSH without a password.
 
 It resolves the public key, SSH user, and port from your bootstrap settings and
-managed config. With no arguments it authorizes every configured host.`,
+managed config, or the config file given with --config. With no arguments it
+authorizes every configured host.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAuthorize(cmd, args)
+			return runAuthorize(cmd, configFile, args)
 		},
 	}
+	cmd.Flags().StringVar(&configFile, "config", "", "read the hosts from this config file")
+	return cmd
 }
 
-func runAuthorize(cmd *cobra.Command, hostNames []string) error {
+func runAuthorize(cmd *cobra.Command, configFile string, hostNames []string) error {
 	if err := lookupSSH(); err != nil {
 		return err
 	}
@@ -38,7 +42,13 @@ func runAuthorize(cmd *cobra.Command, hostNames []string) error {
 		return fmt.Errorf("DEEPLO_SSH_PRIVATE_KEY_FILE is not set; nothing to authorize")
 	}
 
-	deployConfig, err := config.Load(bootstrapConfig.ConfigFile)
+	if configFile == "" {
+		var err error
+		if configFile, err = managedConfigFile(". Authorize from a local copy with:\n  deeplo authorize --config <file>"); err != nil {
+			return err
+		}
+	}
+	deployConfig, err := config.Load(configFile)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

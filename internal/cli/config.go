@@ -79,14 +79,34 @@ its configured git repository and apply any changes immediately.`,
 	}
 }
 
+// Returns the managed config file, or an error that ends with hint when the config
+// comes from git.
+func managedConfigFile(hint string) (string, error) {
+	env := bootstrap.LoadEnv()
+	if env.Source == bootstrap.SourceGit {
+		return "", fmt.Errorf("the config comes from the git repo %s (DEEPLO_CONFIG_REPO_URL), not a local file%s",
+			env.ConfigRepoURL, hint)
+	}
+	return env.ConfigFile, nil
+}
+
 func newConfigCheckCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "check",
+		Use:   "check [file]",
 		Short: "Validate the config file and report any issues",
-		Long: `Validate the managed config file and report errors and warnings.
-It does not require the daemon to be running.`,
+		Long: `Validate the managed config file, or the given file, and report errors
+and warnings. It does not require the daemon to be running.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := loadAndReportConfig(cmd, bootstrap.LoadEnv().ConfigFile)
+			if len(args) == 1 {
+				_, err := loadAndReportConfig(cmd, args[0])
+				return err
+			}
+			path, err := managedConfigFile(". Check a local copy with:\n  deeplo config check <file>")
+			if err != nil {
+				return err
+			}
+			_, err = loadAndReportConfig(cmd, path)
 			return err
 		},
 	}
@@ -97,8 +117,11 @@ func newConfigPathCmd() *cobra.Command {
 		Use:   "path",
 		Short: "Print the path to the managed config file",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			env := bootstrap.LoadEnv()
-			fmt.Fprintln(cmd.OutOrStdout(), env.ConfigFile) //nolint:errcheck
+			path, err := managedConfigFile("")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), path) //nolint:errcheck
 			return nil
 		},
 	}
@@ -115,8 +138,10 @@ editor ($VISUAL > $EDITOR > vi). If the file is not writable (e.g. root-owned
 /etc/deeplo/config.yml on a native install) sudoedit is used so the editor
 receives an editable copy.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			env := bootstrap.LoadEnv()
-			path := env.ConfigFile
+			path, err := managedConfigFile(". Edit it in the repo and push it")
+			if err != nil {
+				return err
+			}
 			if _, err := os.Stat(path); err != nil {
 				return fmt.Errorf("config file not found: %s\n  set DEEPLO_CONFIG_FILE or create the file", path)
 			}
