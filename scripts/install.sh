@@ -103,8 +103,11 @@ require_sudo() {
 	command -v sudo >/dev/null 2>&1 ||
 		die "sudo is required for privileged steps but was not found"
 
-	info Requesting sudo access...
-	sudo -v || die "sudo authentication failed"
+	# sudo -v asks for a password unless every sudoers rule of the user is NOPASSWD.
+	if ! sudo -n true 2>/dev/null; then
+		info Requesting sudo access...
+		sudo -v || die "sudo authentication failed"
+	fi
 
 	(while true; do
 		sudo -n true 2>/dev/null
