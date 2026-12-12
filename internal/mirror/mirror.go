@@ -59,7 +59,10 @@ func run(ctx context.Context, dir string, env []string, name string, args ...str
 	return nil
 }
 
-// Builds the GIT_SSH_COMMAND environment slice for git operations.
+// Builds the GIT_SSH_COMMAND environment slice for git operations. git runs the
+// command with a shell. ssh splits UserKnownHostsFile on spaces unless quoted.
+// BatchMode fails instead of prompting, and LogLevel=ERROR keeps the notice of a
+// newly accepted host key out of git's output.
 func SshEnv(privateKeyFile, knownHostsFile, hostKeyPolicy string) []string {
 	if privateKeyFile == "" {
 		return nil
@@ -68,11 +71,16 @@ func SshEnv(privateKeyFile, knownHostsFile, hostKeyPolicy string) []string {
 	if hostKeyPolicy == "strict" {
 		checking = "yes"
 	}
-	cmd := "ssh -i " + privateKeyFile + " -o StrictHostKeyChecking=" + checking
+	cmd := "ssh -i " + shellQuote(privateKeyFile) +
+		" -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=" + checking
 	if knownHostsFile != "" {
-		cmd += " -o UserKnownHostsFile=" + knownHostsFile
+		cmd += " -o " + shellQuote(`UserKnownHostsFile="`+knownHostsFile+`"`)
 	}
 	return []string{"GIT_SSH_COMMAND=" + cmd}
+}
+
+func shellQuote(argument string) string {
+	return "'" + strings.ReplaceAll(argument, "'", `'\''`) + "'"
 }
 
 // Returns the current HEAD sha for a branch via git ls-remote.

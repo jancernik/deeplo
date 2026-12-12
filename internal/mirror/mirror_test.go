@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -344,10 +345,36 @@ func TestSshEnv_StrictPolicy(t *testing.T) {
 	}
 }
 
+// The shell keeps the inner quotes, which make ssh read one file with a space.
 func TestSshEnv_WithKnownHostsFile(t *testing.T) {
-	env := mirror.SshEnv("/key", "/known_hosts", "")
-	if !contains(env[0], "UserKnownHostsFile=/known_hosts") {
-		t.Errorf("expected UserKnownHostsFile in %q", env[0])
+	env := mirror.SshEnv("/key", "/a b/known_hosts", "")
+	if !strings.HasSuffix(env[0], ` -o 'UserKnownHostsFile="/a b/known_hosts"'`) {
+		t.Errorf("expected the quoted UserKnownHostsFile in %q", env[0])
+	}
+}
+
+// ssh resolves the command as git runs it: quoted paths, no prompts, no host key notices.
+func TestSshEnv_RunsWithPathsWithSpaces(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "with space")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "it's a key")
+	if err := os.WriteFile(key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command, _ := strings.CutPrefix(mirror.SshEnv(key, filepath.Join(dir, "known hosts"), "")[0], "GIT_SSH_COMMAND=")
+	output, err := exec.Command("sh", "-c", command+" -G example.com").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G: %v\n%s", err, output)
+	}
+	for _, want := range []string{"identityfile " + key + "\n", "batchmode yes\n", "loglevel ERROR\n"} {
+		if !strings.Contains(string(output), want) {
+			t.Errorf("ssh -G output lacks %q", want)
+		}
 	}
 }
 

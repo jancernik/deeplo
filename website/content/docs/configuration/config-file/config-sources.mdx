@@ -64,7 +64,7 @@ The daemon uses `DEEPLO_SSH_PRIVATE_KEY_FILE` to fetch private config repos. It 
 | `webhook` | Reload on GitHub push events at `/webhooks/github`.        |
 | `hybrid`  | Use webhooks for fast reloads and polling as a fallback.   |
 
-Webhook and hybrid require a reachable webhook endpoint. See [Webhooks & reachability](../../guides/triggers/webhooks-reachability.mdx).
+Webhook and hybrid require a reachable webhook endpoint and a push webhook on the config repo, which does not need to be listed under `repos`. See [Webhooks & reachability](../../guides/triggers/webhooks-reachability.mdx).
 
 </Tab>
 

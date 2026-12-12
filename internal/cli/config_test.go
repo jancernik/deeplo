@@ -217,3 +217,39 @@ func TestConfigEditUsesEditorWhenWritable(t *testing.T) {
 		t.Error("config edit (writable): runSudoEdit should not be called for writable file")
 	}
 }
+
+// With the config in git there is no managed file, so the commands that need one
+// say where the config comes from.
+func TestConfigCommandsWithAGitSource(t *testing.T) {
+	t.Setenv("DEEPLO_CONFIG_REPO_URL", "git@github.com:org/deeplo-config.git")
+	for command, hint := range map[string]string{
+		"check": "not a local file. Check a local copy with:\n  deeplo config check <file>",
+		"path":  "not a local file",
+		"edit":  "not a local file. Edit it in the repo and push it",
+	} {
+		_, _, err := executeConfigCmd(t, []string{"config", command})
+		if err == nil || !strings.Contains(err.Error(), "git@github.com:org/deeplo-config.git") || !strings.Contains(err.Error(), hint) {
+			t.Errorf("config %s: err = %v, want the repo and %q", command, err, hint)
+		}
+	}
+}
+
+// A file argument is checked whatever the config source.
+func TestConfigCheckFileArgument(t *testing.T) {
+	t.Setenv("DEEPLO_CONFIG_REPO_URL", "git@github.com:org/deeplo-config.git")
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte(checkValidYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := executeConfigCmd(t, []string{"config", "check", path})
+	if err != nil || !strings.Contains(stdout, "Config OK: "+path) {
+		t.Errorf("config check %s: err = %v, output %q", path, err, stdout)
+	}
+}
+
+func TestConfigCheckTakesOneFile(t *testing.T) {
+	_, _, err := executeConfigCmd(t, []string{"config", "check", "a.yml", "b.yml"})
+	if err == nil || !strings.Contains(err.Error(), "accepts at most 1 arg") {
+		t.Errorf("err = %v, want an argument count error", err)
+	}
+}

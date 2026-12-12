@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -209,8 +208,8 @@ func recordTeardown(
 	return teardownErr
 }
 
-// Connects to the host, stops the compose project, and removes its directory.
-// The directory is removed unconditionally after a successful down
+// Connects to the host, stops the compose project, and removes its directory with
+// the staging and previous dirs of its deploys. A successful down always removes them.
 func teardown(
 	ctx context.Context,
 	env *bootstrap.Config,
@@ -237,9 +236,8 @@ func teardown(
 		return fmt.Errorf("compose down: %w", err)
 	}
 
-	rmCmd := "rm -rf '" + strings.ReplaceAll(target.RemoteDir, "'", `'\''`) + "'"
-	if _, _, err := conn.Run(ctx, rmCmd); err != nil {
-		return fmt.Errorf("remove directory %s: %w", target.RemoteDir, err)
+	if err := executor.RemoveDirs(ctx); err != nil {
+		return fmt.Errorf("remove project dirs: %w", err)
 	}
 
 	return nil

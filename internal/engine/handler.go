@@ -273,7 +273,8 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// Returns the callback passed to the webhook handler.
+// Returns the callback passed to the webhook handler. A push deploys every repo entry
+// with its URL and branch, so one repo can be listed once per branch.
 func MakeWebhookPushHandler(
 	getConfig func() *config.Config,
 	store *state.FileStore,
@@ -283,7 +284,7 @@ func MakeWebhookPushHandler(
 ) func(context.Context, webhook.PushEvent) {
 	var mutex sync.Mutex
 	var lastConfig *config.Config
-	var repoByFullName map[string]config.RepoConfig
+	var reposByFullName map[string][]config.RepoConfig
 
 	return func(ctx context.Context, push webhook.PushEvent) {
 		log := logger.With("repo_full_name", push.RepoFullName, "branch", push.Branch)
@@ -292,100 +293,119 @@ func MakeWebhookPushHandler(
 		currentConfig := getConfig()
 		if currentConfig != lastConfig {
 			lastConfig = currentConfig
-			repoByFullName = BuildRepoFullNameIndex(currentConfig.Repos)
+			reposByFullName = BuildRepoFullNameIndex(currentConfig.Repos)
 		}
-		index := repoByFullName
+		repos := reposByFullName[strings.ToLower(push.RepoFullName)]
 		mutex.Unlock()
 
-		repo, ok := index[push.RepoFullName]
-		if !ok {
+		if len(repos) == 0 {
 			log.Warn("no repo configured for repository")
 			return
 		}
-		if push.Branch != repo.Branch {
-			log.Debug("branch mismatch, skipping",
-				"repo", repo.Name,
-				"configured_branch", repo.Branch,
-			)
-			return
-		}
-		if repo.TriggerMode != config.TriggerModeWebhook && repo.TriggerMode != config.TriggerModeHybrid {
-			log.Debug("repo is not webhook-enabled, skipping",
-				"repo", repo.Name,
-				"trigger_mode", repo.TriggerMode,
-			)
-			return
-		}
-
-		if reloadConfigRepo != nil {
-			if err := reloadConfigRepo(ctx, repo.Name); err != nil {
-				log.Warn("config repo reload failed, deferring deploy until config is valid",
-					"repo", repo.Name, "err", err)
-				return
-			}
-		}
-
-		changedFiles := push.ChangedFiles
-		if store != nil {
-			repoState, err := store.GetRepoState(repo.Name, push.Branch)
-			if err != nil {
-				log.Warn("failed to read repo state", "repo", repo.Name, "err", err)
+		var branches []string
+		for _, repo := range repos {
+			if push.Branch == repo.Branch {
+				handleRepoPush(ctx, push, repo, store, onDeploy, reloadConfigRepo, log)
 			} else {
-				firstSeen := repoState == nil || repoState.LastDeployedSha == ""
-				if repoState == nil {
-					repoState = &state.RepoState{
-						Repo:   repo.Name,
-						Branch: push.Branch,
-					}
-				}
-				repoState.LastSeenSha = push.CommitSha
-				repoState.LastDeployedSha = push.CommitSha
-				repoState.LastDeliveryID = push.DeliveryID
-				repoState.TriggerSource = string(planner.TriggerWebhook)
-				if err := store.SaveRepoState(repoState); err != nil {
-					log.Warn("failed to save repo state", "repo", repo.Name, "err", err)
-				}
-				if firstSeen {
-					changedFiles = nil
-				}
+				branches = append(branches, repo.Branch)
 			}
 		}
-
-		onDeploy(ctx, planner.RepoEvent{
-			Source:       planner.TriggerWebhook,
-			DeliveryID:   push.DeliveryID,
-			RepoName:     repo.Name,
-			Branch:       push.Branch,
-			CommitSha:    push.CommitSha,
-			ChangedFiles: changedFiles,
-		})
+		if len(branches) == len(repos) {
+			log.Debug("branch mismatch, skipping", "configured_branches", branches)
+		}
 	}
 }
 
-// Extracts the "owner/repo" full name from each repo's URL and maps it to the RepoConfig.
-func BuildRepoFullNameIndex(repos []config.RepoConfig) map[string]config.RepoConfig {
-	index := make(map[string]config.RepoConfig, len(repos))
+func handleRepoPush(
+	ctx context.Context,
+	push webhook.PushEvent,
+	repo config.RepoConfig,
+	store *state.FileStore,
+	onDeploy func(context.Context, planner.RepoEvent),
+	reloadConfigRepo func(ctx context.Context, repoName string) error,
+	log *slog.Logger,
+) {
+	if repo.TriggerMode != config.TriggerModeWebhook && repo.TriggerMode != config.TriggerModeHybrid {
+		log.Debug("repo is not webhook-enabled, skipping",
+			"repo", repo.Name,
+			"trigger_mode", repo.TriggerMode,
+		)
+		return
+	}
+
+	if reloadConfigRepo != nil {
+		if err := reloadConfigRepo(ctx, repo.Name); err != nil {
+			log.Warn("config repo reload failed, deferring deploy until config is valid",
+				"repo", repo.Name, "err", err)
+			return
+		}
+	}
+
+	changedFiles := push.ChangedFiles
+	if store != nil {
+		repoState, err := store.GetRepoState(repo.Name, push.Branch)
+		if err != nil {
+			log.Warn("failed to read repo state", "repo", repo.Name, "err", err)
+		} else {
+			firstSeen := repoState == nil || repoState.LastDeployedSha == ""
+			if repoState == nil {
+				repoState = &state.RepoState{
+					Repo:   repo.Name,
+					Branch: push.Branch,
+				}
+			}
+			repoState.LastSeenSha = push.CommitSha
+			repoState.LastDeployedSha = push.CommitSha
+			repoState.LastDeliveryID = push.DeliveryID
+			repoState.TriggerSource = string(planner.TriggerWebhook)
+			if err := store.SaveRepoState(repoState); err != nil {
+				log.Warn("failed to save repo state", "repo", repo.Name, "err", err)
+			}
+			if firstSeen {
+				changedFiles = nil
+			}
+		}
+	}
+
+	onDeploy(ctx, planner.RepoEvent{
+		Source:       planner.TriggerWebhook,
+		DeliveryID:   push.DeliveryID,
+		RepoName:     repo.Name,
+		Branch:       push.Branch,
+		CommitSha:    push.CommitSha,
+		ChangedFiles: changedFiles,
+	})
+}
+
+// Maps each "owner/repo" full name, lowercased like GitHub matches it, to the repos
+// with that URL.
+func BuildRepoFullNameIndex(repos []config.RepoConfig) map[string][]config.RepoConfig {
+	index := make(map[string][]config.RepoConfig, len(repos))
 	for _, repo := range repos {
-		if fullName := RepoFullName(repo.URL); fullName != "" {
-			index[fullName] = repo
+		if fullName := strings.ToLower(RepoFullName(repo.URL)); fullName != "" {
+			index[fullName] = append(index[fullName], repo)
 		}
 	}
 	return index
 }
 
-// Extracts "owner/repo" from a git clone URL.
+// Extracts "owner/repo" from a git clone URL: the path after the host, or the last
+// two segments of a local path.
 func RepoFullName(repoURL string) string {
-	normalizedURL := strings.TrimSuffix(repoURL, ".git")
-	for _, separator := range []string{"github.com/", "github.com:"} {
-		if _, after, ok := strings.Cut(normalizedURL, separator); ok {
-			return after
+	repoPath, hasHost := repoURL, false
+	if scheme, rest, ok := strings.Cut(repoURL, "://"); ok {
+		_, repoPath, _ = strings.Cut(rest, "/")
+		hasHost = scheme != "file"
+	} else if host, rest, ok := strings.Cut(repoURL, ":"); ok && !strings.Contains(host, "/") {
+		repoPath, hasHost = rest, true
+	}
+	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
+	if !hasHost {
+		if parts := strings.Split(repoPath, "/"); len(parts) >= 2 {
+			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
 		}
 	}
-	parts := strings.FieldsFunc(normalizedURL, func(character rune) bool { return character == '/' || character == ':' })
-	if len(parts) >= 2 {
-		return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-	}
-	return normalizedURL
+	return repoPath
 }
 
 // Drains the runner's results channel so completed jobs do not block on send.

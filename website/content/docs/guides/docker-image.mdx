@@ -125,6 +125,10 @@ Each deploy rebuilds the project's remote directory from the commit and replaces
 
 - **Keep specific files** by listing them in `persist_files` (defaults to `[".env"]`, `[]` keeps nothing).
 - **Store data** in a Docker named volume or a bind mount outside the deploy directory.
+
+A bind mount of a path in the deploy directory, like `./data:/data`, must point to a file or directory the deploy ships with `compose_files` or `extra_files`. Otherwise the deploy fails before it changes the host, since Docker would create the path as root and the next deploy would replace it. An empty directory needs a file in the repo, such as `.gitkeep`.
+
+Containers can write files as root into the bind mounts of the deploy directory, which the deploy user cannot remove. The next deploy or teardown removes them from a short-lived `busybox:1.37` container, as root, which the deploy user's Docker access allows. The host must be able to pull that image, and the deploy user must be able to write `deploy_dir`.
 </Callout>
 
 Then validate it:

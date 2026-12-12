@@ -492,3 +492,97 @@ func TestDeployIntegration_HealthCheckTimeout(t *testing.T) {
 		t.Fatalf("expected the health check to time out, got: %v", err)
 	}
 }
+
+// ownersComposeYAML writes files as root into a bind mount of the deploy directory.
+const ownersComposeYAML = `services:
+  svc:
+    image: busybox:latest
+    command: ["sh", "-c", "mkdir -p /data/sub && touch /data/sub/file && sleep 300"]
+    volumes: ["./data:/data"]
+`
+
+// integrationExecutor returns an executor for a fresh deploy dir, whose containers and
+// dirs are removed after the test, and a bundle of files.
+func integrationExecutor(t *testing.T, project string, files map[string]string) (*compose.Executor, string, *compose.Bundle) {
+	t.Helper()
+	conn := dialLocalSSH(t)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer checkCancel()
+	if _, _, err := conn.Run(checkCtx, "docker compose version"); err != nil {
+		t.Skipf("docker compose not available on this host: %v", err)
+	}
+	remoteDir := filepath.Join(t.TempDir(), project)
+	executor := compose.NewExecutor(conn, remoteDir, project, slog.Default())
+	local := t.TempDir()
+	bundle := &compose.Bundle{}
+	for name, content := range files {
+		localPath := filepath.Join(local, strings.ReplaceAll(name, "/", "_"))
+		if err := os.WriteFile(localPath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		bundle.Files = append(bundle.Files, compose.BundleFile{LocalPath: localPath, RemoteName: name})
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := executor.Down(ctx, []string{"compose.yaml"}); err != nil {
+			t.Logf("compose down (cleanup): %v", err)
+		}
+		if err := executor.RemoveDirs(ctx); err != nil {
+			t.Errorf("RemoveDirs: %v", err)
+		}
+	})
+	return executor, remoteDir, bundle
+}
+
+func TestDeployIntegration_RemovesFilesOfOtherUsers(t *testing.T) {
+	executor, remoteDir, bundle := integrationExecutor(t, "itest-owners", map[string]string{
+		"compose.yaml": ownersComposeYAML,
+		"data/.keep":   "",
+	})
+	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	if _, err := executor.Deploy(ctx, bundle, options); err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	written := filepath.Join(remoteDir, "data", "sub", "file")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(written); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the container did not write %s", written)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := os.Remove(written); err == nil {
+		t.Skip("the deploy user can remove the container's files, so Docker does not run containers as another user here")
+	}
+
+	if _, err := executor.Deploy(ctx, bundle, options); err != nil {
+		t.Fatalf("second deploy: %v", err)
+	}
+	if _, err := os.Stat(remoteDir + ".old"); !os.IsNotExist(err) {
+		t.Errorf("the previous dir must be removed, stat: %v", err)
+	}
+}
+
+func TestDeployIntegration_RejectsMissingBindMountSource(t *testing.T) {
+	executor, remoteDir, bundle := integrationExecutor(t, "itest-missing", map[string]string{
+		"compose.yaml": ownersComposeYAML,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, err := executor.Deploy(ctx, bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err == nil || !strings.Contains(err.Error(), "./data (svc)") {
+		t.Fatalf("err = %v, want the missing ./data source", err)
+	}
+	for _, dir := range []string{remoteDir, remoteDir + ".staging"} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s must not exist, stat: %v", dir, err)
+		}
+	}
+}

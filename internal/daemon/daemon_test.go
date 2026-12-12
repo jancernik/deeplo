@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -101,6 +102,7 @@ func TestIsConfigRepo(t *testing.T) {
 		{"deploy repo does not match", "app", configFullName, false},
 		{"unknown repo does not match", "other", configFullName, false},
 		{"non-git source never matches", "config", "", false},
+		{"full name in another case", "config", "Org/Config", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,6 +119,67 @@ func TestIsConfigRepo_NameCollisionDifferentURL(t *testing.T) {
 	repos := []config.RepoConfig{{Name: "config", URL: "git@github.com:someone-else/config.git"}}
 	if isConfigRepo("config", "org/config", repos) {
 		t.Error("URL owner mismatch must not count as the config repo")
+	}
+}
+
+// A push to the config repo reloads the config whether or not the repo deploys
+// projects. Pushes to listed repos then reach the deploy handler.
+func TestConfigRepoPushHandler(t *testing.T) {
+	listed := &config.Config{Repos: []config.RepoConfig{{Name: "config", URL: "git@github.com:Org/Config.git"}}}
+	unlisted := &config.Config{Repos: []config.RepoConfig{{Name: "app", URL: "git@github.com:org/app.git"}}}
+	failed := errors.New("invalid config")
+
+	cases := []struct {
+		name       string
+		config     *config.Config
+		push       webhook.PushEvent
+		reloadErr  error
+		wantReload bool
+		wantDeploy bool
+	}{
+		{"unlisted config repo reloads", unlisted, webhook.PushEvent{RepoFullName: "org/config", Branch: "main"}, nil, true, false},
+		{"listed config repo reloads, then deploys", listed, webhook.PushEvent{RepoFullName: "org/config", Branch: "main"}, nil, true, true},
+		{"failed reload defers the deploy", listed, webhook.PushEvent{RepoFullName: "org/config", Branch: "main"}, failed, true, false},
+		{"other branch of the config repo", listed, webhook.PushEvent{RepoFullName: "org/config", Branch: "dev"}, nil, false, true},
+		{"other branch of an unlisted config repo", unlisted, webhook.PushEvent{RepoFullName: "org/config", Branch: "dev"}, nil, false, false},
+		{"name in another case", unlisted, webhook.PushEvent{RepoFullName: "ORG/config", Branch: "main"}, nil, true, false},
+		{"deploy repo", unlisted, webhook.PushEvent{RepoFullName: "org/app", Branch: "main"}, nil, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var reloads, deploys int
+			handler := configRepoPushHandler("org/config", "main",
+				func() *config.Config { return tc.config },
+				func(context.Context) error { reloads++; return tc.reloadErr },
+				func(context.Context, webhook.PushEvent) { deploys++ },
+				slog.Default())
+			handler(context.Background(), tc.push)
+			if (reloads == 1) != tc.wantReload || reloads > 1 {
+				t.Errorf("reloads = %d, want reload %v", reloads, tc.wantReload)
+			}
+			if (deploys == 1) != tc.wantDeploy || deploys > 1 {
+				t.Errorf("deploys = %d, want deploy %v", deploys, tc.wantDeploy)
+			}
+		})
+	}
+}
+
+// Webhooks reload a git config source in webhook and hybrid mode, even when the
+// config repo is not listed under repos. In poll mode only listed repos are handled.
+func TestWebhookPushHandler_ConfigRepo(t *testing.T) {
+	deployConfig := &config.Config{}
+	for mode, wantReloads := range map[string]int{"webhook": 1, "hybrid": 1, "poll": 0} {
+		reloads := 0
+		handler := webhookPushHandler(&bootstrap.Config{ConfigRepoMode: mode, ConfigRepoBranch: "main"}, "org/config",
+			func() *config.Config { return deployConfig }, nil,
+			func(context.Context, planner.RepoEvent) { t.Errorf("%s: unexpected deploy", mode) },
+			func(context.Context, string) error { reloads++; return nil },
+			func(context.Context) error { reloads++; return nil },
+			slog.Default())
+		handler(context.Background(), webhook.PushEvent{RepoFullName: "org/config", Branch: "main"})
+		if reloads != wantReloads {
+			t.Errorf("%s mode: %d reloads, want %d", mode, reloads, wantReloads)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,6 +53,14 @@ func TestRepoFullName(t *testing.T) {
 			url:  "https://github.com/org/sub/repo.git",
 			want: "org/sub/repo",
 		},
+		{name: "ssh url with port", url: "ssh://git@github.com:22/owner/myrepo.git", want: "owner/myrepo"},
+		{name: "ssh over https port", url: "ssh://git@ssh.github.com:443/owner/myrepo.git", want: "owner/myrepo"},
+		{name: "enterprise https with port", url: "https://ghe.example.com:8443/owner/myrepo", want: "owner/myrepo"},
+		{name: "enterprise scp style", url: "git@ghe.example.com:owner/myrepo.git", want: "owner/myrepo"},
+		{name: "trailing slash", url: "https://github.com/owner/myrepo/", want: "owner/myrepo"},
+		{name: "local path", url: "/srv/git/owner/myrepo.git", want: "owner/myrepo"},
+		{name: "file url", url: "file:///srv/git/owner/myrepo.git", want: "owner/myrepo"},
+		{name: "local path with a colon", url: "/srv/git:old/owner/myrepo.git", want: "owner/myrepo"},
 	}
 
 	for _, testCase := range cases {
@@ -73,11 +82,44 @@ func TestBuildRepoFullNameIndex(t *testing.T) {
 	}
 	idx := engine.BuildRepoFullNameIndex(repos)
 
-	if r, ok := idx["owner/myapp"]; !ok || r.Name != "myapp" {
-		t.Errorf("expected idx[owner/myapp] = myapp, got %+v (ok=%v)", r, ok)
+	if r := idx["owner/myapp"]; len(r) != 1 || r[0].Name != "myapp" {
+		t.Errorf("expected idx[owner/myapp] = [myapp], got %+v", r)
 	}
-	if r, ok := idx["owner/infra"]; !ok || r.Name != "infra" {
-		t.Errorf("expected idx[owner/infra] = infra, got %+v (ok=%v)", r, ok)
+	if r := idx["owner/infra"]; len(r) != 1 || r[0].Name != "infra" {
+		t.Errorf("expected idx[owner/infra] = [infra], got %+v", r)
+	}
+}
+
+// GitHub names are case-insensitive, so a push matches a URL in another case.
+func TestWebhookPushHandler_MatchesRepoNamesInAnyCase(t *testing.T) {
+	for _, names := range [][2]string{{"Owner/MyApp", "owner/myapp"}, {"owner/myapp", "Owner/MyApp"}} {
+		deployConfig := &config.Config{Repos: []config.RepoConfig{
+			{Name: "myapp", URL: "git@github.com:" + names[0] + ".git", Branch: "main", TriggerMode: config.TriggerModeWebhook},
+		}}
+		var dispatched int
+		h := engine.MakeWebhookPushHandler(func() *config.Config { return deployConfig }, nil,
+			func(_ context.Context, _ planner.RepoEvent) { dispatched++ }, nil, slog.Default())
+		h(context.Background(), webhook.PushEvent{RepoFullName: names[1], Branch: "main", CommitSha: "abc"})
+		if dispatched != 1 {
+			t.Errorf("URL %s, push %s: dispatched %d deploys, want 1", names[0], names[1], dispatched)
+		}
+	}
+}
+
+// One repo can be listed once per branch, and a push deploys the entry of its branch.
+func TestWebhookPushHandler_RepoListedPerBranch(t *testing.T) {
+	deployConfig := &config.Config{Repos: []config.RepoConfig{
+		{Name: "app-staging", URL: "git@github.com:owner/app.git", Branch: "staging", TriggerMode: config.TriggerModeWebhook},
+		{Name: "app-prod", URL: "git@github.com:owner/app.git", Branch: "main", TriggerMode: config.TriggerModeWebhook},
+	}}
+	var dispatched []string
+	h := engine.MakeWebhookPushHandler(func() *config.Config { return deployConfig }, makeTestStore(t),
+		func(_ context.Context, event planner.RepoEvent) { dispatched = append(dispatched, event.RepoName) }, nil, slog.Default())
+	for _, branch := range []string{"staging", "main", "dev"} {
+		h(context.Background(), webhook.PushEvent{RepoFullName: "owner/app", Branch: branch, CommitSha: "abc"})
+	}
+	if want := []string{"app-staging", "app-prod"}; !slices.Equal(dispatched, want) {
+		t.Errorf("dispatched %v, want %v", dispatched, want)
 	}
 }
 

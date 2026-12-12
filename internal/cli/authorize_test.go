@@ -222,3 +222,23 @@ func TestProbeAuthorizedHostsDaemonDown(t *testing.T) {
 		t.Fatalf("expected nil when daemon unreachable, got %+v", got)
 	}
 }
+
+// With the config in git, the hosts come from a local copy given with --config.
+func TestAuthorizeWithAGitSource(t *testing.T) {
+	calls := setupAuthorize(t, "hosts: []\n")
+	t.Setenv("DEEPLO_CONFIG_REPO_URL", "git@github.com:org/deeplo-config.git")
+	if _, err := runAuthorizeCmd(t, nil); err == nil || !strings.Contains(err.Error(), "deeplo authorize --config <file>") {
+		t.Errorf("err = %v, want the --config hint", err)
+	}
+
+	copyFile := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(copyFile, []byte(twoHostConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAuthorizeCmd(t, []string{"--config", copyFile, "web-2"}); err != nil {
+		t.Fatalf("authorize --config: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0].target != "ops@10.0.0.20" {
+		t.Errorf("calls = %+v, want web-2 from the given file", *calls)
+	}
+}

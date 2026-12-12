@@ -124,7 +124,11 @@ Install deeplo's deploy public key on target hosts.
 deeplo authorize [host...]
 ```
 
-With no arguments, authorizes every configured host. Pass host names to authorize only those hosts.
+| Flag       | Default | Description                                                      |
+| ---------- | ------- | ---------------------------------------------------------------- |
+| `--config` | -       | Read the hosts from this file instead of the managed config file |
+
+With no arguments, authorizes every configured host. Pass host names to authorize only those hosts. When the config comes from git, pass a local copy of it with `--config`.
 
 The command resolves the public key from `DEEPLO_SSH_PRIVATE_KEY_FILE + ".pub"` and reads SSH user/port settings from the daemon environment and config file. It is idempotent. If the daemon is running, hosts already reachable by key are skipped.
 
@@ -136,14 +140,16 @@ Work with the managed config file.
 deeplo config [flags] <subcommand> [command flags]
 ```
 
-| Subcommand | Description                                    |
-| ---------- | ---------------------------------------------- |
-| `check`    | Validate the config file and report any issues |
-| `edit`     | Open the managed config file in an editor      |
-| `path`     | Print the path to the managed config file      |
-| `reload`   | Ask the daemon to reload its config            |
+| Subcommand     | Description                                                                |
+| -------------- | -------------------------------------------------------------------------- |
+| `check [file]` | Validate the managed config file, or the given file, and report any issues |
+| `edit`         | Open the managed config file in an editor                                  |
+| `path`         | Print the path to the managed config file                                  |
+| `reload`       | Ask the daemon to reload its config                                        |
 
 `config path`, `config edit`, and `config check` do not require the daemon. `config reload` requires the daemon and applies a valid changed config immediately. Invalid reloads are rejected and the current config stays active.
+
+When the config comes from git, there is no managed file. Check a local copy of the repo's config with `deeplo config check <file>` before you push it.
 
 `config edit` uses `$VISUAL`, then `$EDITOR`, then `vi` when the file is writable. If the file is not writable by the current user, it uses `sudoedit`.
 
