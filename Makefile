@@ -11,7 +11,7 @@ else
 GOTEST := gotestsum --format $(GOTESTSUM_FORMAT) --
 endif
 
-.PHONY: build test check test-unit test-integration test-all vet fmt lint clean release
+.PHONY: build test check test-unit test-integration test-all vet fmt lint clean release dev e2e
 
 build:
 	@mkdir -p bin
@@ -30,6 +30,12 @@ test-integration:
 
 test-all:
 	$(GOTEST) -tags integration -race -timeout 5m ./...
+
+dev:
+	dev/dev up
+
+e2e:
+	dev/dev e2e
 
 vet:
 	go vet ./...

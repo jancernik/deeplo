@@ -1,0 +1,8 @@
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s

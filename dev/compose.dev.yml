@@ -1,0 +1,20 @@
+# Dev mode: the binary built on the host runs as a plain process.
+services:
+  orchestrator:
+    image: deeplo-dev-orchestrator
+    container_name: deeplo-dev-orchestrator
+    hostname: orchestrator
+    init: true
+    env_file:
+      - path: .state/orchestrator.env
+        required: false
+    volumes:
+      - ./.state:/state:ro
+      - ./.state/bin:/opt/deeplo/bin:ro
+      - orchestrator-data:/var/lib/deeplo
+    ports:
+      - "127.0.0.1:${DEV_HTTP_PORT}:8470"
+      - "127.0.0.1:${DEV_DASHBOARD_PORT}:8471"
+
+volumes:
+  orchestrator-data:

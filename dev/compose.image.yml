@@ -1,0 +1,30 @@
+# Image mode: the image built from the repo Dockerfile, run like the Docker image guide.
+services:
+  orchestrator:
+    image: deeplo-dev-deeplo
+    container_name: deeplo-dev-orchestrator
+    hostname: orchestrator
+    restart: unless-stopped
+    env_file:
+      - path: .state/orchestrator.env
+        required: false
+    volumes:
+      - ./.state:/state:ro
+      - orchestrator-data:/var/lib/deeplo
+    secrets: [deploy_key, dashboard_token, webhook_secret, github_token]
+    ports:
+      - "127.0.0.1:${DEV_HTTP_PORT}:8470"
+      - "127.0.0.1:${DEV_DASHBOARD_PORT}:8471"
+
+volumes:
+  orchestrator-data:
+
+secrets:
+  deploy_key:
+    file: .state/secrets/deploy_key
+  dashboard_token:
+    file: .state/secrets/dashboard_token
+  webhook_secret:
+    file: .state/secrets/webhook_secret
+  github_token:
+    file: .state/secrets/github_token

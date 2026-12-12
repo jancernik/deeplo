@@ -2,7 +2,7 @@
 
 - **Go**: see `go.mod` for the version.
 - **make** and **git**.
-- **Docker Engine + Compose v2**: only for the integration tests.
+- **Docker Engine + Compose v2**: only for the integration tests and the dev environment.
 
 ## Setup
 
@@ -24,6 +24,12 @@ make test-unit         # unit tests, no Docker
 make test-integration  # integration tests, needs local Docker
 make lint              # golangci-lint
 ```
+
+## Dev environment
+
+`dev/dev up` starts deeplo from this checkout with a git forge and deploy targets,
+all in local containers. `make e2e` runs the main deploy flows end to end. See
+[dev/README.md](dev/README.md).
 
 ## Commit messages
 

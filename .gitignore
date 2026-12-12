@@ -13,3 +13,5 @@ coverage.out
 /website/.source/
 /website/next-env.d.ts
 /website/*.tsbuildinfo
+
+/dev/.state/

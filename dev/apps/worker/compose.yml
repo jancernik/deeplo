@@ -1,0 +1,7 @@
+# dev/dev break and fix set the variables in .env.
+services:
+  worker:
+    image: busybox:${TAG:-stable}
+    restart: unless-stopped
+    init: true
+    command: ["sh", "-c", "while true; do echo tick; sleep 30; done"]

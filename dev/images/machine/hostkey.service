@@ -1,0 +1,12 @@
+# The host key lives on a volume, so recreated containers keep their identity.
+[Unit]
+Description=Generate the SSH host key
+ConditionPathExists=!/etc/ssh/hostkeys/ssh_host_ed25519_key
+Before=ssh.service ssh.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/hostkeys/ssh_host_ed25519_key
+
+[Install]
+WantedBy=multi-user.target

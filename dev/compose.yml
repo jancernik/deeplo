@@ -1,0 +1,28 @@
+# The dev environment. dev/dev adds the file of the orchestrator mode and writes
+# the VM services to .state/compose.vms.yml.
+name: deeplo-dev
+
+services:
+  forge:
+    image: deeplo-dev-forge
+    container_name: deeplo-dev-forge
+    hostname: forge
+    environment:
+      FORGE_WEBHOOK_URL: http://orchestrator:8470/webhooks/github
+      FORGE_WEBHOOK_SECRET_FILE: /run/forge/webhook_secret
+    volumes:
+      - forge-repos:/srv/git
+      - forge-hostkeys:/etc/ssh/hostkeys
+      - ./.state/bin:/opt/deeplo-dev/bin:ro
+      - ./.state/secrets/webhook_secret:/run/forge/webhook_secret:ro
+    ports:
+      - "127.0.0.1:${DEV_FORGE_SSH_PORT}:22"
+      - "127.0.0.1:${DEV_FORGE_WEB_PORT}:8480"
+
+networks:
+  default:
+    name: deeplo-dev
+
+volumes:
+  forge-repos:
+  forge-hostkeys:
