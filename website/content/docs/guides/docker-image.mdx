@@ -68,7 +68,7 @@ mkdir -p secrets
 ssh-keygen -t ed25519 -f secrets/deploy_key
 ```
 
-Keys generated with the command above already have the right permissions. If you copy in an existing key or create one another way, make sure the container user owns it:
+The container runs as uid 1000, so give that user the key:
 
 ```bash
 sudo chown 1000:1000 secrets/deploy_key

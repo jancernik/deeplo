@@ -33,7 +33,7 @@ sudo install -d -o deploy -g deploy /srv/apps
 sudo passwd deploy              # needed for deeplo authorize or ssh-copy-id
 ```
 
-Use a dedicated account. Do not reuse your personal user, and do not grant unrelated groups or sudo access.
+Use a dedicated account. Do not reuse your personal user, and do not grant unrelated groups or sudo access. Access to Docker already gives root on the host, so protect the deploy key like a root key.
 
 ## Deploy key
 
