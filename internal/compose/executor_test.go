@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -100,7 +101,7 @@ func makeBundle(t *testing.T, files map[string]string) *compose.Bundle {
 func TestPreflight_Success(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 		},
 	}
 	executor := newExec(t, conn, "/srv/apps/myapp")
@@ -212,7 +213,7 @@ func TestDeploy_HappyPath(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -247,7 +248,7 @@ func TestDeploy_RuntimeCheckFailure_ExitedContainer(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -276,7 +277,7 @@ func TestDeploy_RuntimeCheck_CompletedOneShotPasses(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -301,7 +302,7 @@ func TestDeploy_RuntimeCheckFailure_UnhealthyContainer(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -323,7 +324,7 @@ func TestDeploy_RuntimeCheckFailure_RestartingContainer(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -347,7 +348,7 @@ func TestDeploy_RuntimeCheckFailure_PsError(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: ""},
@@ -374,7 +375,7 @@ func TestDeploy_RuntimeCheckFailure_ReturnsPartialResult(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: "mkdir"},
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "mv"},
 			{match: "rm -rf"},
 			{match: "up", stdout: "some output"},
@@ -449,7 +450,7 @@ func TestDeploy_NoComposeFilesError(t *testing.T) {
 func TestDeploy_FilesUploadedToStaging(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 		},
 	}
 
@@ -484,7 +485,7 @@ func TestDeploy_PersistFiles_CopiedFromLiveToStaging(t *testing.T) {
 	psJSON := `{"Service":"web","State":"running"}`
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "ps", stdout: psJSON},
 		},
 	}
@@ -513,7 +514,7 @@ func TestDeploy_PersistFiles_CopiedBeforePreflight(t *testing.T) {
 	psJSON := `{"Service":"web","State":"running"}`
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "ps", stdout: psJSON},
 		},
 	}
@@ -550,7 +551,7 @@ func TestDeploy_PersistFiles_MultiplePersistFiles(t *testing.T) {
 	psJSON := `{"Service":"web","State":"running"}`
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "ps", stdout: psJSON},
 		},
 	}
@@ -578,7 +579,7 @@ func TestDeploy_NoPersistFiles_NoCopyCommand(t *testing.T) {
 	psJSON := `{"Service":"web","State":"running"}`
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "ps", stdout: psJSON},
 		},
 	}
@@ -601,7 +602,7 @@ func TestDeploy_PersistFiles_GuardedByBundlePrecedence(t *testing.T) {
 	psJSON := `{"Service":"web","State":"running"}`
 	conn := &mockConn{
 		responders: []responder{
-			{match: "config", stdout: "services: {}\n"},
+			{match: "config", stdout: "{}"},
 			{match: "ps", stdout: psJSON},
 		},
 	}
@@ -769,7 +770,7 @@ func TestDeploy_ComposeUpOutput(t *testing.T) {
 func pullConn(pullErr error) *mockConn {
 	return &mockConn{
 		responders: []responder{
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 			{match: " pull ", stderr: "pull access denied", err: pullErr},
 			{match: " images ", stdout: `[{"ID":"sha256:aaa","ContainerName":"myapp-web-1","Repository":"nginx","Tag":"latest"}]`},
 			{match: " ps ", stdout: `{"Service":"web","State":"running"}`},
@@ -997,7 +998,7 @@ func TestDeploy_RuntimeCheckCoversOnlyActiveServices(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: " config --services", stdout: "web\nworker\n"},
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 			{match: " ps ", stdout: `{"Service":"web","State":"running"}`},
 		},
 	}
@@ -1020,7 +1021,7 @@ func TestDeploy_RuntimeCheckWithoutActiveServicesSkipsPs(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: " config --services", stdout: "\n"},
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 			{match: " ps ", stdout: `{"Service":"tool","State":"exited","ExitCode":4}`},
 		},
 	}
@@ -1040,7 +1041,7 @@ func TestDeploy_RuntimeCheckServicesFailure(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: " config --services", stderr: "boom", err: fmt.Errorf("exit 1")},
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 		},
 	}
 	executor := newExec(t, conn, "/srv/apps/myapp")
@@ -1054,7 +1055,7 @@ func TestDeploy_RuntimeCheckServicesFailure(t *testing.T) {
 func TestDeploy_RuntimeCheckWaitsForContainersToSettle(t *testing.T) {
 	compose.RuntimeSettle = 100 * time.Millisecond
 	t.Cleanup(func() { compose.RuntimeSettle = 0 })
-	executor := newExec(t, &mockConn{responders: []responder{{match: " config", stdout: "web\n"}}}, "/srv/apps/myapp")
+	executor := newExec(t, &mockConn{responders: []responder{{match: " config --services", stdout: "web\n"}, {match: " config", stdout: "{}"}}}, "/srv/apps/myapp")
 	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
 	options := compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}
 
@@ -1081,7 +1082,7 @@ func healthDeploy(t *testing.T, timeout time.Duration, psSequence ...string) (*m
 	conn := &mockConn{
 		responders: []responder{
 			{match: " config --services", stdout: "web\napi\n"},
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 			{match: " ps ", sequence: psSequence},
 		},
 	}
@@ -1202,7 +1203,7 @@ func TestDeploy_HealthCheckWaitStopsOnCancel(t *testing.T) {
 	conn := &mockConn{
 		responders: []responder{
 			{match: " config --services", stdout: "web\n"},
-			{match: " config", stdout: "services: {}\n"},
+			{match: " config", stdout: "{}"},
 			{match: " ps ", stdout: webStarting},
 		},
 	}
@@ -1219,5 +1220,294 @@ func TestDeploy_HealthCheckWaitStopsOnCancel(t *testing.T) {
 	}
 	if result == nil || len(result.Services) != 1 {
 		t.Errorf("expected the last observed services, got %+v", result)
+	}
+}
+
+// Bind mounts from the deploy directory
+
+const bindConfig = `{"services":{
+	"db":{"volumes":[
+		{"type":"bind","source":"/srv/apps/myapp.staging/data","target":"/data"},
+		{"type":"bind","source":"/srv/apps/myapp.staging/data","target":"/data2"},
+		{"type":"bind","source":"/srv/apps/myapp/logs","target":"/logs"},
+		{"type":"bind","source":"/srv/apps/myapp.staging/nginx.conf","target":"/etc/nginx.conf"},
+		{"type":"bind","source":"/srv/apps/myapp.staging","target":"/app"},
+		{"type":"bind","source":"/srv/shared","target":"/shared"},
+		{"type":"volume","source":"pgdata","target":"/var/lib/postgresql"}]},
+	"web":{"volumes":[{"type":"bind","source":"/srv/apps/myapp.staging/data","target":"/data"}]}}}`
+
+func TestPreflight_ChecksBindMountsFromTheDeployDirectory(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "for p in", stdout: "data\nlogs\n"},
+		{match: "config", stdout: bindConfig},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	err := executor.Preflight(context.Background(), "/srv/apps/myapp.staging", []string{"compose.yaml"})
+
+	check := conn.runLog[len(conn.runLog)-1]
+	if want := `cd '/srv/apps/myapp.staging' && for p in 'data' 'logs' 'nginx.conf'; do`; !strings.HasPrefix(check, want) {
+		t.Errorf("check = %q, want the sources inside the deploy dir only, from %q", check, want)
+	}
+	if err == nil {
+		t.Fatal("expected an error for the missing sources")
+	}
+	for _, want := range []string{"./data (db, web), ./logs (db).", "./logs (db)", "/srv/apps/myapp", "named volume", "extra_files", ".gitkeep"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "nginx.conf") {
+		t.Errorf("a shipped source is not missing: %v", err)
+	}
+}
+
+func TestPreflight_PassesWhenBindMountSourcesExist(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "for p in", stdout: ""},
+		{match: "config", stdout: bindConfig},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	if err := executor.Preflight(context.Background(), "/srv/apps/myapp.staging", []string{"compose.yaml"}); err != nil {
+		t.Fatalf("Preflight: %v", err)
+	}
+}
+
+func TestPreflight_SkipsTheCheckWithoutBindMountsFromTheDeployDirectory(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "config", stdout: `{"services":{"web":{"volumes":[{"type":"bind","source":"/srv/apps/myapp.staging","target":"/app"},{"type":"bind","source":"/srv/apps/myapp-other/x","target":"/x"}]}}}`},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	if err := executor.Preflight(context.Background(), "/srv/apps/myapp.staging", []string{"compose.yaml"}); err != nil {
+		t.Fatalf("Preflight: %v", err)
+	}
+	if len(conn.runLog) != 1 {
+		t.Errorf("only compose config should run, got %v", conn.runLog)
+	}
+}
+
+func TestDeploy_MissingBindMountSourceLeavesTheHostUnchanged(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "for p in", stdout: "data\n"},
+		{match: "config", stdout: bindConfig},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err == nil || !strings.HasPrefix(err.Error(), "preflight: bind mounts from the deploy directory") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, command := range conn.runLog {
+		if strings.Contains(command, "mv ") || strings.Contains(command, " up ") {
+			t.Errorf("the live dir must stay untouched, ran %q", command)
+		}
+	}
+	if last := conn.runLog[len(conn.runLog)-1]; last != "rm -rf '/srv/apps/myapp.staging'" {
+		t.Errorf("staging must be removed last, got %q", last)
+	}
+}
+
+// Removing deploy dirs
+
+func TestDeploy_RemovesThePreviousDirAfterUp(t *testing.T) {
+	conn := &mockConn{responders: []responder{{match: "config", stdout: "{}"}}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	var removals []int
+	for i, command := range conn.runLog {
+		if command == "rm -rf '/srv/apps/myapp.old'" {
+			removals = append(removals, i)
+		}
+	}
+	swap := commandIndex(t, conn.runLog, "mv '/srv/apps/myapp.staging' '/srv/apps/myapp'")
+	up := commandIndex(t, conn.runLog, " up ")
+	if len(removals) != 2 || removals[0] > swap || removals[1] < up {
+		t.Errorf("the previous dir must be removed before the swap and after up, got %v", conn.runLog)
+	}
+}
+
+func TestDeploy_RemovesFilesOfOtherUsersWithAHelperContainer(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "docker run"},
+		{match: "rm -rf '/srv/apps/myapp.old'", stderr: "rm: cannot remove '/srv/apps/myapp.old/data/x': Permission denied", err: fmt.Errorf("exit 1")},
+		{match: "config", stdout: "{}"},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	helper := conn.runLog[commandIndex(t, conn.runLog, "docker run")]
+	want := `docker run --rm --network none --security-opt label=disable --user 0:0 --mount 'type=bind,"source=/srv/apps/myapp.old",target=/target' ` +
+		compose.CleanupImage + " find /target -mindepth 1 -delete && rm -rf '/srv/apps/myapp.old'"
+	if helper != want {
+		t.Errorf("helper = %q, want %q", helper, want)
+	}
+	if swap := commandIndex(t, conn.runLog, "mv '/srv/apps/myapp.staging'"); commandIndex(t, conn.runLog, "docker run") > swap {
+		t.Errorf("a leftover previous dir must be removed before the swap: %v", conn.runLog)
+	}
+}
+
+func TestDeploy_UnremovablePreviousDirStopsBeforeTheSwap(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "docker run", stderr: "Unable to find image", err: fmt.Errorf("exit 125")},
+		{match: "rm -rf '/srv/apps/myapp.old'", stderr: "rm: cannot remove '/srv/apps/myapp.old/data/x': Permission denied\n", err: fmt.Errorf("exit 1")},
+		{match: "config", stdout: "{}"},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"remove leftover previous dir", "Permission denied. Remove it as root", "Unable to find image"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+	for _, command := range conn.runLog {
+		if strings.HasPrefix(command, "( [ ! -d") || strings.Contains(command, " up ") {
+			t.Errorf("the deploy must stop before the swap, ran %q", command)
+		}
+	}
+	if last := conn.runLog[len(conn.runLog)-1]; last != "rm -rf '/srv/apps/myapp.staging'" {
+		t.Errorf("staging must be removed, last command %q", last)
+	}
+}
+
+func TestRemoveDirs(t *testing.T) {
+	conn := &mockConn{}
+	if err := newExec(t, conn, "/srv/apps/myapp").RemoveDirs(context.Background()); err != nil {
+		t.Fatalf("RemoveDirs: %v", err)
+	}
+	want := []string{"rm -rf '/srv/apps/myapp'", "rm -rf '/srv/apps/myapp.staging'", "rm -rf '/srv/apps/myapp.old'"}
+	if !slices.Equal(conn.runLog, want) {
+		t.Errorf("commands = %v, want %v", conn.runLog, want)
+	}
+}
+
+// --mount takes CSV, so a source with commas or quotes is a quoted field.
+func TestRemoveDirs_QuotesTheHelperMount(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "docker run"},
+		{match: "rm -rf '/srv/apps/my,\"app'", err: fmt.Errorf("exit 1")},
+	}}
+	if err := newExec(t, conn, `/srv/apps/my,"app`).RemoveDirs(context.Background()); err != nil {
+		t.Fatalf("RemoveDirs: %v", err)
+	}
+	helper := conn.runLog[commandIndex(t, conn.runLog, "docker run")]
+	if !strings.Contains(helper, `--mount 'type=bind,"source=/srv/apps/my,""app",target=/target'`) {
+		t.Errorf("helper = %q", helper)
+	}
+}
+
+// The helper runs as root, so it only runs where the deploy user manages the dirs.
+func TestRemoveDirs_NoHelperOutsideAWritableParent(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "test -w", err: fmt.Errorf("exit 1")},
+		{match: "rm -rf '/opt/containerd'", stderr: "rm: cannot remove 'x': Permission denied\nrm: cannot remove 'y': Permission denied", err: fmt.Errorf("exit 1")},
+	}}
+	err := newExec(t, conn, "/opt/containerd").RemoveDirs(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "remove /opt/containerd: rm: cannot remove 'x': Permission denied. Remove it as root") {
+		t.Errorf("err = %v, want the first rm error and the manual fix", err)
+	}
+	for _, command := range conn.runLog {
+		if strings.Contains(command, "docker run") {
+			t.Errorf("the helper must not run, ran %q", command)
+		}
+	}
+}
+
+// A relative deploy_dir is in the SSH user's home. Compose reports absolute sources,
+// and the helper needs an absolute mount source.
+func TestRelativeDeployDirResolvesInTheHome(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "for p in", stdout: "data\n"},
+		{match: "config", stdout: `{"services":{"db":{"volumes":[{"type":"bind","source":"/home/deploy/apps/myapp.staging/data","target":"/data"}]}}}`},
+		{match: "pwd", stdout: "/home/deploy\n"},
+	}}
+	executor := newExec(t, conn, "apps/myapp")
+	if err := executor.Preflight(context.Background(), "apps/myapp.staging", []string{"compose.yaml"}); err == nil || !strings.Contains(err.Error(), "./data (db)") {
+		t.Errorf("Preflight: %v, want the missing ./data", err)
+	}
+
+	conn = &mockConn{responders: []responder{
+		{match: "docker run"},
+		{match: "rm -rf 'apps/myapp.old'", err: fmt.Errorf("exit 1")},
+		{match: "pwd", stdout: "/home/deploy\n"},
+	}}
+	if err := newExec(t, conn, "apps/myapp").RemoveDirs(context.Background()); err != nil {
+		t.Fatalf("RemoveDirs: %v", err)
+	}
+	if helper := conn.runLog[commandIndex(t, conn.runLog, "docker run")]; !strings.Contains(helper, `"source=/home/deploy/apps/myapp.old"`) {
+		t.Errorf("helper = %q, want an absolute source", helper)
+	}
+}
+
+// When up fails, containers it did not replace still mount the previous dir.
+func TestDeploy_KeepsThePreviousDirWhenUpFails(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: " up ", stderr: "build failed", err: fmt.Errorf("exit 1")},
+		{match: "config", stdout: "{}"},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}}); err == nil {
+		t.Fatal("expected the up error")
+	}
+	up := commandIndex(t, conn.runLog, " up ")
+	for _, command := range conn.runLog[up+1:] {
+		if strings.Contains(command, "myapp.old") {
+			t.Errorf("the previous dir must stay after a failed up, ran %q", command)
+		}
+	}
+}
+
+func TestDeploy_ReportsHelperRemovalsInTheOutput(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "docker run"},
+		{match: "rm -rf '/srv/apps/myapp.old'", err: fmt.Errorf("exit 1")},
+		{match: "config", stdout: "{}"},
+	}}
+	var output strings.Builder
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	if _, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}, Output: &output}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if !strings.Contains(output.String(), "Removed /srv/apps/myapp.old, with files of other users, from a helper container") {
+		t.Errorf("output = %q", output.String())
+	}
+}
+
+func TestDeploy_UnremovableStagingDirStopsTheDeploy(t *testing.T) {
+	conn := &mockConn{responders: []responder{
+		{match: "docker run", err: fmt.Errorf("exit 125")},
+		{match: "rm -rf '/srv/apps/myapp.staging'", err: fmt.Errorf("exit 1")},
+	}}
+	executor := newExec(t, conn, "/srv/apps/myapp")
+	bundle := makeBundle(t, map[string]string{"compose.yaml": "services: {}\n"})
+	_, err := executor.Deploy(context.Background(), bundle, compose.DeployOptions{ComposeFiles: []string{"compose.yaml"}})
+	if err == nil || !strings.HasPrefix(err.Error(), "remove leftover staging dir: ") {
+		t.Errorf("err = %v", err)
+	}
+	for _, command := range conn.runLog {
+		if strings.HasPrefix(command, "mkdir") {
+			t.Errorf("the deploy must stop before staging, ran %q", command)
+		}
+	}
+}
+
+func TestDown_WithoutTheProjectDirUsesTheProjectName(t *testing.T) {
+	conn := &mockConn{}
+	if err := newExec(t, conn, "/srv/apps/myapp").Down(context.Background(), []string{"compose.yaml"}); err != nil {
+		t.Fatalf("Down: %v", err)
+	}
+	want := "if [ -d '/srv/apps/myapp' ]; then cd '/srv/apps/myapp' && docker compose --project-name 'myapp' -f 'compose.yaml' down --remove-orphans; " +
+		"else docker compose --project-name 'myapp' down --remove-orphans; fi"
+	if len(conn.runLog) != 1 || conn.runLog[0] != want {
+		t.Errorf("commands = %q, want %q", conn.runLog, want)
 	}
 }

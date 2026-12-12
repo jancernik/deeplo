@@ -112,14 +112,14 @@ func TestReconcileRemovals_SafeTeardownRemovesOnlyProjectDir(t *testing.T) {
 		&bootstrap.Config{DataPath: t.TempDir()}, store, dialer, startTestRunner(t), staticConfig(newConfig), slog.Default())
 
 	_, commands := dialer.snapshot()
-	if len(commands) != 2 {
+	if len(commands) != 4 {
 		t.Fatalf("commands = %q, want compose down then rm", commands)
 	}
 	if !strings.Contains(commands[0], "down --remove-orphans") {
 		t.Errorf("first command = %q, want compose down", commands[0])
 	}
-	if commands[1] != "rm -rf '/srv/apps/app'" {
-		t.Errorf("rm command = %q", commands[1])
+	if want := []string{"rm -rf '/srv/apps/app'", "rm -rf '/srv/apps/app.staging'", "rm -rf '/srv/apps/app.old'"}; !slices.Equal(commands[1:], want) {
+		t.Errorf("rm commands = %q, want %q", commands[1:], want)
 	}
 }
 

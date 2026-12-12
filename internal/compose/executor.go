@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ type Executor struct {
 	remoteDir  string // stable project directory on the remote host
 	project    string // stable compose project name
 	logger     *slog.Logger
+	home       string // working directory of the SSH session, set on first use
 }
 
 func NewExecutor(connection ssh.Connection, remoteDir, project string, logger *slog.Logger) *Executor {
@@ -33,14 +35,102 @@ func NewExecutor(connection ssh.Connection, remoteDir, project string, logger *s
 	}
 }
 
-// Runs `docker compose config` in dir to validate the compose files
+// Runs `docker compose config` in dir to validate the compose files, then checks
+// that every bind mount from the deploy directory has its source in dir.
 func (executor *Executor) Preflight(ctx context.Context, dir string, composeFiles []string) error {
-	command := executor.buildCommand(dir, composeFiles, "config")
+	command := executor.buildCommand(dir, composeFiles, "config", "--format", "json")
 	stdout, stderr, err := executor.connection.Run(ctx, command)
 	if err != nil {
 		return fmt.Errorf("compose config failed:\nstdout: %s\nstderr: %s", stdout, strings.TrimSpace(stderr))
 	}
-	return nil
+	return executor.checkBindMounts(ctx, dir, stdout)
+}
+
+// Fails for bind mounts whose source lies in the deploy directory but is missing from
+// dir. Docker would create the source as a root-owned directory, which the next deploy
+// replaces with the rest of the directory.
+func (executor *Executor) checkBindMounts(ctx context.Context, dir, composeConfig string) error {
+	if strings.TrimSpace(composeConfig) == "" {
+		return nil
+	}
+	var model struct {
+		Services map[string]struct {
+			Volumes []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+			} `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(composeConfig), &model); err != nil {
+		return fmt.Errorf("parse compose config: %w", err)
+	}
+	// Compose reports absolute sources, and a relative deploy_dir is in the SSH user's home.
+	absoluteDir, err := executor.absolute(ctx, dir)
+	if err != nil {
+		return err
+	}
+	absoluteRemoteDir, err := executor.absolute(ctx, executor.remoteDir)
+	if err != nil {
+		return err
+	}
+	servicesBySource := map[string][]string{} // relative source path -> services
+	for name, service := range model.Services {
+		for _, volume := range service.Volumes {
+			if volume.Type != "bind" {
+				continue
+			}
+			if relative, ok := relativeTo(volume.Source, absoluteDir, absoluteRemoteDir); ok && relative != "." {
+				servicesBySource[relative] = append(servicesBySource[relative], name)
+			}
+		}
+	}
+	if len(servicesBySource) == 0 {
+		return nil
+	}
+
+	sources := slices.Sorted(maps.Keys(servicesBySource))
+	quoted := make([]string, len(sources))
+	for i, source := range sources {
+		quoted[i] = shellQuote(source)
+	}
+	command := fmt.Sprintf(`cd %s && for p in %s; do [ -e "$p" ] || [ -L "$p" ] || printf '%%s\n' "$p"; done`,
+		shellQuote(dir), strings.Join(quoted, " "))
+	stdout, stderr, err := executor.connection.Run(ctx, command)
+	if err != nil {
+		return fmt.Errorf("check bind mount sources: %w (stderr: %s)", err, strings.TrimSpace(stderr))
+	}
+	var missing []string
+	for _, source := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		if source == "" {
+			continue
+		}
+		services := servicesBySource[source]
+		slices.Sort(services)
+		missing = append(missing, fmt.Sprintf("./%s (%s)", source, strings.Join(slices.Compact(services), ", ")))
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("bind mounts from the deploy directory that the deploy does not include: %s. "+
+		"Each deploy replaces %s, so Docker would create them as root and their contents would not survive the next deploy. "+
+		"Use a named volume or a path outside the deploy directory, or ship them with extra_files. "+
+		"An empty directory needs a file in the repo, such as .gitkeep",
+		strings.Join(missing, ", "), executor.remoteDir)
+}
+
+// Returns source relative to the first of dirs that contains it.
+func relativeTo(source string, dirs ...string) (string, bool) {
+	source = path.Clean(source)
+	for _, dir := range dirs {
+		dir = path.Clean(dir)
+		if source == dir {
+			return ".", true
+		}
+		if relative, ok := strings.CutPrefix(source, dir+"/"); ok {
+			return relative, true
+		}
+	}
+	return "", false
 }
 
 // Stages the bundle in <remoteDir>.staging/, validates compose config, swaps
@@ -58,7 +148,9 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 	stagingDir := executor.remoteDir + ".staging"
 	oldDir := executor.remoteDir + ".old"
 
-	executor.cleanup(ctx, stagingDir)
+	if err := executor.removeDir(ctx, stagingDir, options.Output); err != nil {
+		return nil, fmt.Errorf("remove leftover staging dir: %w", err)
+	}
 	mkdirCommand := fmt.Sprintf("mkdir -p %s", shellQuote(stagingDir))
 	if _, stderr, err := executor.connection.Run(ctx, mkdirCommand); err != nil {
 		return nil, fmt.Errorf("create staging dir: %w (stderr: %s)", err, strings.TrimSpace(stderr))
@@ -109,24 +201,29 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 		}
 	}
 
+	if err := executor.removeDir(ctx, oldDir, options.Output); err != nil {
+		executor.cleanup(ctx, stagingDir)
+		return nil, fmt.Errorf("remove leftover previous dir: %w", err)
+	}
 	executor.logger.Debug("performing directory swap", "dir", executor.remoteDir)
 	swapCommand := fmt.Sprintf(
-		"rm -rf %s && ( [ ! -d %s ] || mv %s %s ) && mv %s %s",
-		shellQuote(oldDir),
+		"( [ ! -d %s ] || mv %s %s ) && mv %s %s",
 		shellQuote(executor.remoteDir), shellQuote(executor.remoteDir), shellQuote(oldDir),
 		shellQuote(stagingDir), shellQuote(executor.remoteDir),
 	)
 	if _, stderr, err := executor.connection.Run(ctx, swapCommand); err != nil {
 		return nil, fmt.Errorf("directory swap failed: %w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}
-
-	executor.cleanup(ctx, oldDir)
-
 	executor.logger.Info("running docker compose up", "dir", executor.remoteDir)
 	upCommand := executor.buildCommand(executor.remoteDir, options.ComposeFiles, "up", "--detach", "--remove-orphans", "--quiet-pull", "--force-recreate", "--build")
 	stderr, err := executor.runWithOutput(ctx, upCommand, options.Output)
 	if err != nil {
+		// Containers that up did not replace still mount the previous dir, so the next
+		// deploy removes it.
 		return nil, fmt.Errorf("docker compose up: %w (stderr: %s)", err, strings.TrimSpace(stderr))
+	}
+	if err := executor.removeDir(ctx, oldDir, options.Output); err != nil {
+		executor.logger.Warn("could not remove the previous deploy dir, the next deploy retries", "err", err)
 	}
 
 	result := &DeployResult{}
@@ -372,9 +469,15 @@ func (executor *Executor) Logs(ctx context.Context, composeFiles []string, optio
 	return nil
 }
 
-// Runs `docker compose down --remove-orphans` to stop and remove containers.
+// Runs `docker compose down --remove-orphans` to stop and remove containers. Without
+// the project directory, as after a failed first deploy, the containers are found by
+// the project name.
 func (executor *Executor) Down(ctx context.Context, composeFiles []string) error {
 	command := executor.buildCommand(executor.remoteDir, composeFiles, "down", "--remove-orphans")
+	if executor.project != "" {
+		command = fmt.Sprintf("if [ -d %s ]; then %s; else docker compose --project-name %s down --remove-orphans; fi",
+			shellQuote(executor.remoteDir), command, shellQuote(executor.project))
+	}
 	_, stderr, err := executor.connection.Run(ctx, command)
 	if err != nil {
 		return fmt.Errorf("compose down: %w (stderr: %s)", err, strings.TrimSpace(stderr))
@@ -387,6 +490,74 @@ func (executor *Executor) cleanup(ctx context.Context, directory string) {
 	if _, _, err := executor.connection.Run(ctx, "rm -rf "+shellQuote(directory)); err != nil {
 		executor.logger.Debug("directory cleanup failed (non-fatal)", "err", err)
 	}
+}
+
+// Removes the project directory and the staging and previous dirs of its deploys.
+func (executor *Executor) RemoveDirs(ctx context.Context) error {
+	for _, dir := range []string{executor.remoteDir, executor.remoteDir + ".staging", executor.remoteDir + ".old"} {
+		if err := executor.removeDir(ctx, dir, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Image of the helper container that removes files the deploy user cannot.
+const CleanupImage = "busybox:1.37"
+
+// Removes dir. Containers write files as their own users into the bind mounts of a
+// deploy directory, and the deploy user cannot remove those. A root helper container
+// removes them, which the deploy user's Docker access allows. The helper only runs
+// where the deploy user can write the parent dir, as it can in deploy_dir.
+func (executor *Executor) removeDir(ctx context.Context, dir string, output io.Writer) error {
+	_, stderr, err := executor.connection.Run(ctx, "rm -rf "+shellQuote(dir))
+	if err == nil {
+		return nil
+	}
+	manual := fmt.Sprintf("remove %s: %s. Remove it as root on the host", dir, strings.TrimSpace(firstLine(stderr)))
+	absoluteDir, err := executor.absolute(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("%s (%w)", manual, err)
+	}
+	if _, _, err := executor.connection.Run(ctx, "test -w "+shellQuote(path.Dir(absoluteDir))); err != nil {
+		return fmt.Errorf("%s (the deploy user cannot write its parent dir, so no helper container removes it)", manual)
+	}
+	executor.logger.Info("removing files of other users with a helper container", "dir", dir, "image", CleanupImage)
+	// --mount takes CSV, where a quoted field can hold commas and doubled quotes.
+	source := `"source=` + strings.ReplaceAll(absoluteDir, `"`, `""`) + `"`
+	helper := fmt.Sprintf(
+		"docker run --rm --network none --security-opt label=disable --user 0:0 --mount %s %s find /target -mindepth 1 -delete && rm -rf %s",
+		shellQuote("type=bind,"+source+",target=/target"), CleanupImage, shellQuote(dir),
+	)
+	if _, stderr, err := executor.connection.Run(ctx, helper); err != nil {
+		return fmt.Errorf("%s (the helper container failed: %w: %s)", manual, err, strings.TrimSpace(stderr))
+	}
+	if output != nil {
+		fmt.Fprintf(output, "Removed %s, with files of other users, from a helper container\n", dir) //nolint:errcheck
+	}
+	return nil
+}
+
+// Returns dir as an absolute path. Relative paths are in the SSH session's working
+// directory, the user's home.
+func (executor *Executor) absolute(ctx context.Context, dir string) (string, error) {
+	if path.IsAbs(dir) {
+		return path.Clean(dir), nil
+	}
+	if executor.home == "" {
+		stdout, stderr, err := executor.connection.Run(ctx, "pwd")
+		home := strings.TrimSpace(stdout)
+		if err != nil || !path.IsAbs(home) {
+			return "", fmt.Errorf("resolve the home dir: %v (stdout: %q, stderr: %s)", err, home, strings.TrimSpace(stderr))
+		}
+		executor.home = home
+	}
+	return path.Join(executor.home, dir), nil
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return line
 }
 
 func (executor *Executor) buildCommand(dir string, composeFiles []string, subcommand string, args ...string) string {
