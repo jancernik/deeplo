@@ -24,6 +24,7 @@ func BuildReporter(env *bootstrap.Config, logger *slog.Logger) (reporter.Reporte
 			TokenFile:       env.GitHubTokenFile,
 			Environment:     env.GitHubEnvironment,
 			EnvironmentHost: env.GitHubEnvironmentHost,
+			APIURL:          env.GitHubAPIURL,
 		}, logger)
 		if err != nil {
 			return nil, fmt.Errorf("github reporter: %w", err)

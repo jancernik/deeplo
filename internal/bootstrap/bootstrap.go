@@ -40,6 +40,7 @@
 // DEEPLO_GITHUB_TOKEN_FILE              GitHub PAT for deploy reporting            optional
 // DEEPLO_GITHUB_ENVIRONMENT             GitHub environment name prefix             optional
 // DEEPLO_GITHUB_ENVIRONMENT_HOST        env name is host/project (true/false)      default: false
+// DEEPLO_GITHUB_API_URL                 GitHub API URL, for GitHub Enterprise      default: https://api.github.com
 
 // Package bootstrap reads daemon configuration from environment variables and
 // manages the deploy config lifecycle.
@@ -113,6 +114,7 @@ type Config struct {
 	GitHubTokenFile         string
 	GitHubEnvironment       string
 	GitHubEnvironmentHost   bool
+	GitHubAPIURL            string
 }
 
 func (env *Config) LogServerEnabled() bool {
@@ -256,6 +258,7 @@ func LoadEnvFrom(getenv func(string) string) *Config {
 		GitHubTokenFile:         envString("DEEPLO_GITHUB_TOKEN_FILE", ""),
 		GitHubEnvironment:       envString("DEEPLO_GITHUB_ENVIRONMENT", ""),
 		GitHubEnvironmentHost:   envBool("DEEPLO_GITHUB_ENVIRONMENT_HOST"),
+		GitHubAPIURL:            envString("DEEPLO_GITHUB_API_URL", ""),
 	}
 }
 
