@@ -17,7 +17,7 @@ dev/dev up     # or: make dev
 dev/dev open   # dashboard URL and token, repo and config paths
 ```
 
-The first `up` also builds the images, about 80 seconds. Later runs take 6 to 10 seconds.
+The first `up` also builds the images, so it takes longer. See [Timings](#timings).
 
 | Container      | Role                                                                                 |
 | -------------- | ------------------------------------------------------------------------------------ |
@@ -33,7 +33,9 @@ The first `up` also builds the images, about 80 seconds. Later runs take 6 to 10
 | `127.0.0.1:18422` | Forge SSH, used by the clones in `dev/.state`  |
 | `127.0.0.1:1850N` | The `web` app on `vm-N`                        |
 
-Set `DEEPLO_DEV_PORT_BASE` before the first `up` to move the ports, `18400` by default.
+Set `DEEPLO_DEV_PORT_BASE` on `up` to move the ports, `18400` by default. Later commands use the saved value.
+
+A machine runs one environment at a time. If it belongs to another checkout, `up`, `down`, `reload`, `reset` and `e2e` fail and name that checkout.
 
 ## Modes
 
@@ -69,7 +71,7 @@ The push sends a webhook, and the deploy starts within a second. The daemon also
 
 ## Change the setup
 
-Like on a server, the config decides what gets deployed where. It is `dev/.state/config.yml` and reloads on save. With `dev/dev up --config repo`, it lives in `acme/deeplo-config` on the forge instead, cloned at `dev/.state/deeplo-config`. Commit and push to apply it.
+Like on a server, the config decides what gets deployed where. The file is `dev/.state/config.yml`, and it reloads on save. With `dev/dev up --config repo`, it lives in `acme/deeplo-config` on the forge instead, cloned at `dev/.state/deeplo-config`. Commit and push to apply it.
 
 To add a host, start it, then add it to `hosts:` and to the `targets` of a project:
 
@@ -123,9 +125,10 @@ It resets the environment, starts it in the mode and checks:
 - failed deploys for a missing image and an unhealthy container, and the recovery
 - a host added to a project in the config, and one removed
 - a changed host key refused, other hosts unaffected, and the recovery
-- in image mode, a non-root daemon. In native mode, the CLI for a non-root admin
+- a non-root daemon, in image mode
+- the CLI for a non-root admin, in native mode
 
-It reads the results from the app, from the statuses deeplo reports to the fake GitHub API, and from `deeplo deploys history`. It takes 70 to 80 seconds and leaves the environment up.
+It reads the results from the app, from the statuses deeplo reports to the fake GitHub API, and from `deeplo deploys history`. The environment stays up afterwards.
 
 ## Timings
 
@@ -156,9 +159,9 @@ The sample apps use `busybox`. The files are in `dev/`.
 
 ## Isolation
 
-Besides `dev/.state`, the environment creates only Docker containers, volumes, a network and images of the `deeplo-dev` project, and build caches. The base images it pulls, `debian`, `golang` and `alpine`, stay until you remove them. It does not touch the host's systemd, `/etc`, `~/.ssh` or git config, and git and ssh run without your agent. Ports bind to `127.0.0.1`.
+Besides `dev/.state`, the environment creates only Docker containers, volumes, a network and images of the `deeplo-dev` project, and build caches. The base images, `debian`, `golang` and `alpine`, stay as images or in the build cache until you remove them. It does not touch the host's systemd, `/etc`, `~/.ssh` or git config, and git and ssh run without your agent. Ports bind to `127.0.0.1`.
 
-The hosts run privileged, which Docker in Docker needs. Units that would change the host kernel or devices are masked. systemd itself may raise `fs.file-max` and `fs.nr_open` to their maximum, as it does on most Linux hosts at boot. The native orchestrator gets `SYS_ADMIN` and no AppArmor profile, which systemd needs.
+The hosts run privileged, which Docker in Docker needs. Units that would change the host kernel or devices are masked. At boot, systemd may raise `fs.file-max` and `fs.nr_open` to their maximum, as it does on most Linux hosts. The native orchestrator gets `SYS_ADMIN` and no AppArmor profile, which systemd needs.
 
 ```bash
 dev/dev down            # stop, keep the state

@@ -1,4 +1,4 @@
-# Native mode: a systemd machine where dev/dev installs deeplo with scripts/install.sh.
+# A systemd machine where dev/dev installs deeplo with scripts/install.sh.
 # The admin user runs the installer through sudo, like on a real server.
 FROM deeplo-dev-machine
 

@@ -10,7 +10,6 @@ unset GIT_DIR GIT_WORK_TREE
 dev="$(cd "$(dirname "$0")" && pwd)/dev"
 state="$(dirname "$dev")/.state"
 mode=dev
-port_base=18400
 checks=0
 
 if [[ $# -gt 0 ]]; then
@@ -84,12 +83,16 @@ edit_config() {
 
 non_root_daemon() { [[ "$(docker exec deeplo-dev-orchestrator id -u)" != 0 ]]; }
 
-admin_cli() { docker exec -u admin deeplo-dev-orchestrator deeplo health; }
+admin_cli() { docker exec -u admin deeplo-dev-orchestrator deeplo deploys history; }
 
 started=$SECONDS
 
-# Checked before the reset, which would otherwise remove the environment first.
+# Checked before the reset, so a failure leaves the current environment in place.
 [[ "$mode" != image || "$(id -u)" == 1000 ]] || fail "Image mode needs uid 1000."
+
+# Read before the reset, which removes the saved port base.
+port_base="${DEEPLO_DEV_PORT_BASE:-$(sed -n 's/^port_base=//p' "$state/settings" 2>/dev/null || true)}"
+export DEEPLO_DEV_PORT_BASE="${port_base:-18400}"
 
 step "Start in $mode mode"
 step_run reset

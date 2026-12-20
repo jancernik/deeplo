@@ -335,8 +335,7 @@ func (forge *server) handleCommitStatus(writer http.ResponseWriter, request *htt
 	writer.WriteHeader(http.StatusCreated)
 }
 
-// Lists a commit's statuses newest first, like GitHub. The dev environment checks
-// deploy results through it.
+// Lists a commit's statuses newest first, like GitHub.
 func (forge *server) handleListStatuses(writer http.ResponseWriter, request *http.Request) {
 	forge.mutex.Lock()
 	statuses := []commitStatus{}

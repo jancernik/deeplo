@@ -1,4 +1,4 @@
-# A deploy target: Docker Engine under systemd and a "deploy" user, as in the security guide.
+# A deploy host with Docker Engine under systemd and a "deploy" user, like the security guide.
 FROM deeplo-dev-machine
 
 RUN curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \

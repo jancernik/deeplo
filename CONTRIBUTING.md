@@ -27,7 +27,7 @@ make lint              # golangci-lint
 
 ## Dev environment
 
-`dev/dev up` starts deeplo from this checkout with a git forge and deploy targets,
+`dev/dev up` starts deeplo from this checkout with a git forge and deploy hosts,
 all in local containers. `make e2e` runs the main deploy flows end to end. See
 [Dev environment](https://deeplo.xyz/contributing/dev-environment).
 

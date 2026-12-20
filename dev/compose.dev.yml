@@ -1,4 +1,4 @@
-# Dev mode: the binary built on the host runs as a plain process.
+# Runs the binary built on the host as a plain process.
 services:
   orchestrator:
     image: deeplo-dev-orchestrator

@@ -1,4 +1,4 @@
-# Image mode: the image built from the repo Dockerfile, run like the Docker image guide.
+# Runs the image built from the repo Dockerfile, like the Docker image guide.
 services:
   orchestrator:
     image: deeplo-dev-deeplo

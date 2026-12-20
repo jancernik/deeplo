@@ -1,4 +1,4 @@
-# Native mode: deeplo runs under systemd, installed by dev/dev with scripts/install.sh.
+# Runs deeplo under systemd, installed by dev/dev with scripts/install.sh.
 services:
   orchestrator:
     image: deeplo-dev-native

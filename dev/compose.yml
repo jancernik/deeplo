@@ -1,5 +1,5 @@
-# The dev environment. dev/dev adds the file of the orchestrator mode and writes
-# the VM services to .state/compose.vms.yml.
+# Base of the dev environment. dev/dev adds the file of the mode and the VM services
+# it writes to .state/compose.vms.yml.
 name: deeplo-dev
 
 services:

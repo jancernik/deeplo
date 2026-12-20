@@ -23,11 +23,12 @@ load_settings() {
 	mode=dev
 	config="file"
 	vms=2
-	port_base="${DEEPLO_DEV_PORT_BASE:-18400}"
+	port_base=18400
 	if [[ -f "$state/settings" ]]; then
 		# shellcheck source=/dev/null
 		source "$state/settings"
 	fi
+	port_base="${DEEPLO_DEV_PORT_BASE:-$port_base}"
 	export DEV_HTTP_PORT=$((port_base + 70))
 	export DEV_DASHBOARD_PORT=$((port_base + 71))
 	export DEV_FORGE_SSH_PORT=$((port_base + 22))
@@ -42,6 +43,16 @@ compose() {
 	local files=(-f "$root/compose.yml" -f "$root/compose.$mode.yml")
 	[[ -f "$state/compose.vms.yml" ]] && files+=(-f "$state/compose.vms.yml")
 	docker compose -p "$project" "${files[@]}" "$@"
+}
+
+# Fails when the environment belongs to another checkout that still exists. Container names
+# are fixed, so a machine runs one environment at a time.
+check_owner() {
+	local owner
+	owner="$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+		--format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u | tail -n 1)"
+	[[ ! -d "$owner" || "$owner" -ef "$root" ]] ||
+		die "The dev environment belongs to $(dirname "$owner"). Run dev/dev reset there first."
 }
 
 vm_names() {
@@ -67,13 +78,17 @@ push() {
 	[[ -z "$output" || "${2:-}" == quiet ]] || printf '%s\n' "$output"
 }
 
-# Commits only the given files of a clone and pushes. Returns 1 when they did not change.
+# Commits only the given files of a clone and pushes every unpushed commit. Returns 1 when
+# there is nothing to push.
 commit_push() {
 	local clone="$1" message="$2"
 	shift 2
 	git_in "$clone" add -- "$@" || die "git add failed in $clone."
-	git_in "$clone" diff --cached --quiet -- "$@" && return 1
-	git_in "$clone" commit -qm "$message" -- "$@" || die "git commit failed in $clone."
+	if ! git_in "$clone" diff --cached --quiet -- "$@"; then
+		git_in "$clone" commit -qm "$message" -- "$@" || die "git commit failed in $clone."
+	elif [[ "$(git_in "$clone" rev-list --count origin/main..main)" == 0 ]]; then
+		return 1
+	fi
 	push "$clone"
 }
 
@@ -234,8 +249,8 @@ YAML
 	} >"$1"
 }
 
-# Where each mode puts the secrets: copied by the dev entrypoint or by native_install, or
-# mounted as Compose secrets. The paths belong to the dev environment, not to deeplo.
+# Prints where the mode's orchestrator finds the secrets. The paths belong to the dev
+# environment, not to deeplo.
 secrets_dir() {
 	case "$mode" in
 	image) echo /run/secrets ;;
@@ -270,7 +285,7 @@ ENV
 	return 0
 }
 
-# Waits until systemd finished booting the machine. Its bus is not up right after the start.
+# Waits until systemd has booted the machine. Its bus is not up right after the start.
 wait_machine() {
 	local container="deeplo-dev-$1" status i
 	for ((i = 0; i < 120; i++)); do
@@ -346,9 +361,8 @@ seed_forge() {
 	write_config
 }
 
-# Follows the native install guide: install.sh with the current binary, the env file it
-# reports, then the service. Secrets go to a directory of the dev environment, readable
-# by the service's group.
+# Follows the native install guide with the current binary. Secrets go to a directory of
+# the dev environment, readable by the service's group.
 native_install() {
 	docker exec -u admin -w /home/admin -e DEEPLO_LOCAL_BIN=/state/bin \
 		deeplo-dev-orchestrator sh /opt/deeplo-dev/scripts/install.sh >/dev/null
@@ -383,6 +397,7 @@ cmd_up() {
 		esac
 	done
 	check_prerequisites
+	check_owner
 	init_state
 	build_images
 	build_binary
@@ -414,7 +429,10 @@ cmd_up() {
 	cmd_open
 }
 
-cmd_down() { compose stop; }
+cmd_down() {
+	check_owner
+	compose stop
+}
 
 cmd_status() {
 	compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
@@ -423,6 +441,7 @@ cmd_status() {
 cmd_reset() {
 	local hard=false
 	[[ "${1:-}" == --hard ]] && hard=true
+	check_owner
 	compose down --volumes --remove-orphans
 	docker volume ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker volume rm >/dev/null
 	rm -rf "$state"
@@ -435,6 +454,7 @@ cmd_reset() {
 }
 
 cmd_reload() {
+	check_owner
 	case "$mode" in
 	image)
 		build_image
@@ -480,9 +500,13 @@ cmd_cli() {
 }
 
 cmd_logs() {
-	local name="${1:-orchestrator}"
+	local name="${1:-orchestrator}" tty=()
+	[[ -t 0 && -t 1 ]] && tty=(-t)
 	if [[ "$name" == orchestrator && "$mode" == native ]]; then
 		cmd_cli service logs -f -n 100
+	elif [[ "$name" == vm-* ]]; then
+		# systemd logs to the journal, not to the container's output.
+		docker exec -i "${tty[@]}" "deeplo-dev-$name" journalctl -f -n 100
 	else
 		docker logs -f --tail 100 "deeplo-dev-$name"
 	fi
@@ -514,7 +538,8 @@ cmd_push() {
 	info "Pushed $app version $(cat "$file") ($(git_in apps rev-parse --short HEAD))."
 }
 
-# Replaces an app's .env with the given variables, none restoring the defaults, and pushes.
+# Replaces an app's .env with the given variables and pushes. Without variables, the app
+# goes back to its defaults.
 set_app_env() {
 	local app="$1" message="$2" file="$state/apps/$1/.env"
 	shift 2
