@@ -17,7 +17,7 @@ dev/dev up     # or: make dev
 dev/dev open   # dashboard URL and token, repo and config paths
 ```
 
-The first `up` also builds the images, so it takes longer. See [Timings](#timings).
+The first `up` also builds the images, so it takes longer.
 
 | Container      | Role                                                                                 |
 | -------------- | ------------------------------------------------------------------------------------ |
@@ -129,20 +129,6 @@ It resets the environment, starts it in the mode and checks:
 - the CLI for a non-root admin, in native mode
 
 It reads the results from the app, from the statuses deeplo reports to the fake GitHub API, and from `deeplo deploys history`. The environment stays up afterwards.
-
-## Timings
-
-Measured on a 24-core machine with a warm Go cache.
-
-| Action                   | Time                |
-| ------------------------ | ------------------- |
-| First image builds       | 80 s                |
-| `up`                     | 6 to 10 s           |
-| First deploys after `up` | 20 s, `api` builds  |
-| `reload`                 | 3 s, image mode 7 s |
-| Push to served           | 1.5 to 2.5 s        |
-| `e2e`                    | 70 to 80 s          |
-| `reset`                  | 1 s                 |
 
 ## Images
 
