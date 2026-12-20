@@ -51,6 +51,20 @@ func WarnAmbiguousReporting(env *bootstrap.Config, deployConfig *config.Config, 
 	}
 }
 
+// Warns when reporting is on but no repo is on the GitHub host, so nothing gets reported.
+func WarnUnreportedRepos(env *bootstrap.Config, deployConfig *config.Config, logger *slog.Logger) {
+	if env.GitHubTokenFile == "" || deployConfig == nil || len(deployConfig.Repos) == 0 {
+		return
+	}
+	for _, repo := range deployConfig.Repos {
+		if githubreport.ServesRepo(env.GitHubAPIURL, repo.URL) {
+			return
+		}
+	}
+	logger.Warn("github reporting is enabled but no repo is on the GitHub host, check DEEPLO_GITHUB_API_URL",
+		"repos", len(deployConfig.Repos))
+}
+
 func RegisterWebhooks(
 	mux *http.ServeMux,
 	env *bootstrap.Config,

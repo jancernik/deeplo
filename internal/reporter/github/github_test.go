@@ -106,6 +106,13 @@ func TestParseOwnerRepo(t *testing.T) {
 		{name: "https with credentials and port", url: "https://user:token@ghe.example.com:8443/owner/myrepo.git", host: "ghe.example.com", wantOwner: "owner", wantRepo: "myrepo"},
 		{name: "owner only", url: "https://github.com/owner", wantErr: true},
 		{name: "local path", url: "/srv/git/owner/myrepo.git", wantErr: true},
+		{name: "www host", url: "https://www.github.com/owner/myrepo", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "www host with an enterprise host", url: "https://www.github.com/owner/myrepo", host: "ghe.example.com", wantErr: true},
+		{name: "ssh over https in another case", url: "ssh://git@SSH.GitHub.com:443/owner/myrepo.git", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "ssh over https with an enterprise host", url: "git@ssh.github.com:owner/myrepo.git", host: "ghe.example.com", wantErr: true},
+		{name: "invalid port", url: "ssh://git@github.com:owner/myrepo.git", wantErr: true},
+		{name: "trailing slash after .git", url: "https://github.com/owner/myrepo.git/", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "empty repo segment", url: "https://github.com/owner//myrepo", wantErr: true},
 	}
 
 	for _, testCase := range cases {

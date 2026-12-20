@@ -670,6 +670,7 @@ func TestValidate_GitHubAPIURL(t *testing.T) {
 		{url: "ghe.example.com/api/v3", wantErr: true},
 		{url: "ftp://ghe.example.com", wantErr: true},
 		{url: "https://", wantErr: true},
+		{url: "https://ghe example.com", wantErr: true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.url, func(t *testing.T) {

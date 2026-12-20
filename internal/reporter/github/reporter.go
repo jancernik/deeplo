@@ -180,12 +180,26 @@ func gitHost(apiBase string) string {
 // Returned by ParseOwnerRepo for a URL on another host.
 var errOtherHost = errors.New("repo is not on the GitHub host")
 
-// Parses owner and repo from a repo URL whose host is host, or GitHub's SSH over
-// HTTPS host for github.com. URLs on other hosts return errOtherHost.
+// Reports whether repoURL is on the host the API at apiURL serves. An empty apiURL is the
+// public API.
+func ServesRepo(apiURL, repoURL string) bool {
+	_, _, err := ParseOwnerRepo(repoURL, gitHost(apiURL))
+	return !errors.Is(err, errOtherHost)
+}
+
+// Reports whether urlHost is host. github.com also has a www host and an SSH over HTTPS host.
+func sameHost(urlHost, host string) bool {
+	urlHost = strings.ToLower(urlHost)
+	if host == "github.com" && (urlHost == "www.github.com" || urlHost == "ssh.github.com") {
+		return true
+	}
+	return urlHost == strings.ToLower(host)
+}
+
+// Parses owner and repo from a repo URL on host. URLs on other hosts return errOtherHost.
 func ParseOwnerRepo(repoURL, host string) (owner, repo string, err error) {
 	urlHost, repoPath, ok := splitRepoURL(strings.TrimSpace(repoURL))
-	onHost := strings.EqualFold(urlHost, host) || host == "github.com" && strings.EqualFold(urlHost, "ssh.github.com")
-	if !ok || !onHost {
+	if !ok || !sameHost(urlHost, host) {
 		return "", "", fmt.Errorf("%w %s: %q", errOtherHost, host, repoURL)
 	}
 	parts := strings.SplitN(strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git"), "/", 3)
@@ -222,7 +236,7 @@ type deployContext struct {
 	commitContext string
 }
 
-// Repos on other hosts are expected when only some repos are on GitHub.
+// Logs repos on other hosts at debug, since a config can mix hosts. Other errors warn.
 func (githubReporter *Reporter) logContextError(info reporter.DeployInfo, err error) {
 	if errors.Is(err, errOtherHost) {
 		githubReporter.logger.Debug("not reporting, repo is on another host", "url", info.RepoURL, "github_host", githubReporter.gitHost)
