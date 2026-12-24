@@ -18,6 +18,10 @@ type Config struct {
 	Hosts    []Host       `yaml:"hosts"`
 	Repos    []RepoConfig `yaml:"repos"`
 	Projects []Project    `yaml:"projects"`
+
+	// Paths of the settings that the file sets to zero, which ApplyDefaults cannot tell
+	// from ones it leaves out.
+	zeros map[string]bool
 }
 
 type RepoConfig struct {

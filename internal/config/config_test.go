@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -997,5 +998,36 @@ func TestIndexes(t *testing.T) {
 	}
 	if projects["paperless"].Repo != "infra" {
 		t.Errorf("ProjectIndex: wrong project for key %q: %+v", "paperless", projects["paperless"])
+	}
+}
+
+func TestValidate_SettingsWithDefaultsMustBePositive(t *testing.T) {
+	const base = `hosts: [{name: h1, address: h, user: u, deploy_dir: /srv}]
+repos: [{name: r1, url: "git@github.com:o/r.git", poll_interval: %s}]
+projects: [{name: app, repo: r1, repo_subdir: app, targets: [h1], health_timeout: %s}]
+`
+	cases := []struct {
+		name, poll, health string
+		want               []string
+	}{
+		{"zeros", "0", "0s", []string{"repos[0].poll_interval", "projects[0].health_timeout"}},
+		{"negative", "-1s", "-1s", []string{"repos[0].poll_interval", "projects[0].health_timeout"}},
+		{"empty uses the defaults", "", "", nil},
+		{"smallest", "1s", "1s", nil},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			parsed, err := Parse(fmt.Appendf(nil, base, testCase.poll, testCase.health))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, issue := range parsed.BlockingIssues() {
+				got = append(got, issue.Field)
+			}
+			if !slices.Equal(got, testCase.want) {
+				t.Errorf("issues = %v, want %v", got, testCase.want)
+			}
+		})
 	}
 }
