@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/utils"
@@ -152,6 +153,25 @@ func (server *Server) deploy(w http.ResponseWriter, r *http.Request) {
 		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Deploy failed", Error: err.Error()})
 		return
 	}
+	redirectToRuns(w, r, project, runs)
+}
+
+func (server *Server) rollback(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	project := r.PostFormValue("project")
+	if project == "" {
+		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Rollback failed", Error: "No project given."})
+		return
+	}
+	runs, err := server.config.Operations.Rollback(r.Context(), project, r.PostFormValue("host"), r.PostFormValue("release"))
+	if err != nil {
+		server.render(w, r, http.StatusBadRequest, "error", pageData{Title: "Rollback failed", Error: err.Error()})
+		return
+	}
+	redirectToRuns(w, r, project, runs)
+}
+
+func redirectToRuns(w http.ResponseWriter, r *http.Request, project string, runs []engine.QueuedRun) {
 	if len(runs) == 1 {
 		http.Redirect(w, r, "/runs/"+runs[0].ID, http.StatusSeeOther)
 		return

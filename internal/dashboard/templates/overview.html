@@ -15,7 +15,7 @@
 {{range .Status.Targets}}<tr>
 <td data-label="Project">{{.Project}}</td>
 <td data-label="Host">{{.Host}}</td>
-<td data-label="State"><span class="badge badge-{{.State}}">{{.State}}</span></td>
+<td data-label="State">{{range targetBadges .}}{{template "badge" .}} {{end}}</td>
 <td data-label="Commit">{{with .Latest}}<code title="{{.CommitSha}}">{{short .CommitSha}}</code>{{else}}-{{end}}</td>
 <td data-label="Head">{{with .Head}}<code title="{{.}}">{{short .}}</code>{{else}}-{{end}}</td>
 <td data-label="Last run">{{with lastRun .}}<a href="/runs/{{.ID}}">{{ago .RecordedAt}}</a>{{else}}-{{end}}</td>
@@ -24,7 +24,8 @@
 <input type="hidden" name="host" value="{{.Host}}">
 <button type="submit"{{if $paused}} disabled{{end}}>Deploy</button>
 <button type="submit" name="pull" value="true" data-confirm="Pull the newest images and deploy {{.Project}} to {{.Host}}?"{{if $paused}} disabled{{end}}>Pull &amp; deploy</button>
-</form></td>
+{{$target := .}}{{with .Rollback}}<button type="submit" formaction="/rollback" name="release" value="{{.ID}}" data-confirm="Roll back {{$target.Project}} on {{$target.Host}} to {{short .CommitSha}}, deployed {{ago .CreatedAt}}? Automatic deploys pause until the next manual deploy."{{if $paused}} disabled{{end}}>Roll back</button>
+{{end}}</form></td>
 </tr>
 {{end}}</tbody>
 </table></div>

@@ -34,7 +34,7 @@ func TestOverview(t *testing.T) {
 	}
 	mustContain(t, body,
 		`<td data-label="Project">web</td>`, `<td data-label="Host">vm-1</td>`,
-		`<span class="badge badge-in-sync">in-sync</span>`,
+		`<span class="badge badge-in-sync" tabindex="0" data-tip="Up to date. No newer commits affect this project.">in-sync</span>`,
 		`<code title="`+headSha+`">abc1234</code>`,
 		`<a href="/runs/`+runID+`">just now</a>`,
 		`data-confirm="Deploy web to vm-1?"`,
@@ -50,7 +50,7 @@ func TestOverview(t *testing.T) {
 	fixture.saveRun(t, "1700000001-bbbbbbbb", "web", state.StatusRunning)
 	fixture.saveRun(t, "1700000002-cccccccc", "web", state.StatusPending)
 	_, body = fixture.get(t, "/")
-	mustContain(t, body, `<a href="/runs/1700000002-cccccccc">`, `<span class="badge badge-deploying">deploying</span>`)
+	mustContain(t, body, `<a href="/runs/1700000002-cccccccc">`, `<span class="badge badge-deploying" tabindex="0" data-tip="A run is in progress.">deploying</span>`)
 
 	_, partial := fixture.get(t, "/?partial=1")
 	if strings.Contains(partial, "<html") || !strings.Contains(partial, "<table>") {
@@ -144,7 +144,7 @@ func TestRunPage(t *testing.T) {
 	fixture.saveRun(t, runID, "web", state.StatusSuccess)
 	fixture.writeLog(t, runID, "Deploy succeeded\n")
 	_, body := fixture.get(t, "/runs/"+runID)
-	mustContain(t, body, `<span class="badge badge-success">success</span>`, "web on vm-1", "<code>"+headSha+"</code>", "Deploy succeeded")
+	mustContain(t, body, `<span class="badge badge-success" tabindex="0" data-tip="The run finished successfully.">success</span>`, "web on vm-1", "<code>"+headSha+"</code>", "Deploy succeeded")
 	if strings.Contains(body, "data-log-stream") {
 		t.Error("a finished run streams its log")
 	}
@@ -287,10 +287,10 @@ func TestContainers(t *testing.T) {
 	mustContain(t, body,
 		`<a href="/containers" aria-current="page">Containers</a>`,
 		`<h2>vm-1</h2>`, `<h2>vm-2</h2>`,
-		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=app">app</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-success">running</span></td>`,
-		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=migrate">migrate</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-skipped">exited</span></td>`,
-		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=worker">worker</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">exited</span></td>`,
-		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=cache">cache</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed">unhealthy</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=app">app</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-success" tabindex="0" data-tip="The container is running.">running</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=migrate">migrate</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-skipped" tabindex="0" data-tip="The container has stopped. Its status shows the exit code.">exited</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=worker">worker</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed" tabindex="0" data-tip="The container has stopped. Its status shows the exit code.">exited</span></td>`,
+		`<td data-label="Service"><a href="/logs?project=web&amp;host=vm-1&amp;service=cache">cache</a></td>`+"\n"+`<td data-label="State"><span class="badge badge-failed" tabindex="0" data-tip="The container is running, but its health check fails.">unhealthy</span></td>`,
 		`<td class="wide" data-label="Image"><code>nginx:1.27</code></td>`,
 		`Up 2 minutes (healthy)`,
 		`<td data-label="Project">api</td>`+"\n"+`<td class="wide muted" colspan="4">No containers</td>`,
