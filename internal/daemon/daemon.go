@@ -190,7 +190,7 @@ func (app *App) Run(ctx context.Context) error {
 	reconcileOnce := func(_ context.Context, oldConfig, newConfig *config.Config) {
 		engine.ReconcileRemovals(opsCtx, oldConfig, newConfig, app.env, app.store, dialer, app.runner, getConfig, app.logger)
 		engine.ReconcileAdditions(opsCtx, oldConfig, newConfig, app.store, getMirrorHead, app.deployHandler, app.logger)
-		engine.ReconcileProjectChanges(opsCtx, oldConfig, newConfig, app.store, app.deployHandler, app.logger)
+		engine.ReconcileProjectChanges(opsCtx, oldConfig, newConfig, app.store, getMirrorHead, app.deployHandler, app.logger)
 	}
 
 	handleReload := newReloadHandler(
@@ -232,6 +232,7 @@ func (app *App) Run(ctx context.Context) error {
 	app.reconcileLoop.Start(intakeCtx)
 	app.reconcileLoop.Trigger()
 
+	engine.ResumeRollbacks(opsCtx, configResult.Config, app.store, app.deployHandler, app.logger)
 	engine.ResumeIncompleteDeploys(opsCtx, configResult.Config, app.store, resolveRepoMirror, app.deployHandler, app.logger)
 
 	app.watcher = &managedWatcher{}
@@ -266,11 +267,23 @@ func (app *App) Run(ctx context.Context) error {
 		Dialer:     dialer,
 		Events:     app.events,
 		MirrorHead: getMirrorHead,
-		DiffFiles:  mirrorDiff(resolveRepoMirror),
-		Dispatch:   dispatcher.Dispatch,
-		Reload:     app.reloader.Reload,
-		DeployCtx:  opsCtx,
-		Logger:     app.logger,
+		RemoteHead: func(ctx context.Context, repoURL, branch string) (string, error) {
+			sha, err := mirror.RemoteSha(ctx, repoURL, branch, sshEnv)
+			if err != nil || sha == "" {
+				return sha, err
+			}
+			// The fetch makes it the known head, for later deploys that nothing pushed.
+			repo, err := mirror.Open(ctx, repoURL, app.env.DataPath, sshEnv, app.logger)
+			if err != nil {
+				return "", err
+			}
+			return sha, repo.EnsureCommit(ctx, sha)
+		},
+		DiffFiles: mirrorDiff(resolveRepoMirror),
+		Dispatch:  dispatcher.Dispatch,
+		Reload:    app.reloader.Reload,
+		DeployCtx: opsCtx,
+		Logger:    app.logger,
 	})
 
 	app.adminServer = api.New(api.Config{

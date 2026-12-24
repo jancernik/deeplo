@@ -35,6 +35,7 @@ func NewRootCmd() *cobra.Command {
 	add(ConfigCmd(), "manage")
 	add(DeployCmd(), "manage")
 	add(ProbeCmd(), "manage")
+	add(RollbackCmd(), "manage")
 
 	add(NewDaemonCmd(), "system")
 	add(EnvCmd(), "system")

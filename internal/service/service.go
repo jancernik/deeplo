@@ -31,6 +31,8 @@ type Config struct {
 
 	// Returns the local mirror's head for a repo branch.
 	MirrorHead func(repoURL, branch string) (string, bool)
+	// Asks the remote for the head of a repo branch.
+	RemoteHead func(ctx context.Context, repoURL, branch string) (string, error)
 	// Lists the files that differ between two commits in the local mirror.
 	DiffFiles func(ctx context.Context, repoURL, branch, from, to string) ([]string, error)
 	// Queues the deploy runs for an event.

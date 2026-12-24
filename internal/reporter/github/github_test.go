@@ -649,3 +649,21 @@ func TestReporter_EnvironmentNaming(t *testing.T) {
 		})
 	}
 }
+
+func TestReporter_DeployStarted_NamesARollback(t *testing.T) {
+	var descriptions []any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body := readBody(t, r); strings.Contains(r.URL.Path, "/statuses") {
+			descriptions = append(descriptions, body["description"])
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 99})
+	}))
+	defer server.Close()
+	info := testDeployInfo("git@github.com:owner/repo.git", "abc", "app", "h1")
+	info.Rollback = true
+	newTestReporter(t, server.URL).DeployStarted(context.Background(), info, "")
+	if len(descriptions) != 2 || descriptions[0] != "Rollback started" || descriptions[1] != "Rollback started" {
+		t.Errorf("descriptions = %v", descriptions)
+	}
+}

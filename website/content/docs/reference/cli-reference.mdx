@@ -70,8 +70,9 @@ Removing a target from the config, or changing its remote directory, records a t
 | `deploying`    | A deploy is running                                            |
 | `failed`       | The latest deploy failed                                       |
 | `not-deployed` | Never deployed                                                 |
+| `rolled-back`  | Runs an earlier release, and automatic deploys are paused      |
 
-While the config has errors, `deploys state` also reports that deploys are paused.
+While the config has errors, `deploys state` also reports that deploys are paused. It also lists the targets whose automatic deploys are paused since a rollback.
 
 ### `deeplo health`
 
@@ -115,6 +116,7 @@ deeplo version
 | `deeplo config`    | Work with the managed config file             |
 | `deeplo deploy`    | Force a deploy of a project                   |
 | `deeplo probe`     | Check SSH connectivity to every host          |
+| `deeplo rollback`  | Return a project to an earlier release        |
 
 ### `deeplo authorize`
 
@@ -176,6 +178,8 @@ Services built from a Dockerfile are skipped. If the pull fails, the deploy stop
 
 The deploy runs asynchronously in the daemon. The command prints one run ID per host, which `deeplo deploys logs -f <run-id>` follows right away. If a host already has the same deploy queued, the request reuses that run and the command prints `Already queued`. Use `deeplo deploys history` to monitor progress.
 
+If a rollback paused the automatic deploys of the project, `deeplo deploy` resumes them.
+
 Deploys are paused while the active config has errors reported by `deeplo config check`.
 
 ### `deeplo probe`
@@ -187,6 +191,22 @@ deeplo probe
 ```
 
 The daemon performs the SSH dial because it owns the deploy key and `known_hosts`.
+
+### `deeplo rollback`
+
+Return a project to an earlier release. See [Rollback](../guides/rollback.mdx).
+
+```bash
+deeplo rollback <project> [flags]
+```
+
+| Flag     | Default | Description                                                         |
+| -------- | ------- | ------------------------------------------------------------------- |
+| `--host` | -       | Roll back on this host only. Defaults to all configured hosts       |
+| `--to`   | -       | Release to return to. Defaults to the previous release of each host |
+| `--list` | `false` | List the releases without rolling back                              |
+
+Like `deeplo deploy`, the command prints one run ID per host and the rollback runs in the daemon.
 
 ## System
 

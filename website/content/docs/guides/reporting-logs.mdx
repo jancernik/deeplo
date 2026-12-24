@@ -16,6 +16,8 @@ For each project-host deploy target:
 | Deploy succeeds | `success`                | `success`            |
 | Deploy fails    | `failure`                | `failure`            |
 
+A [rollback](./rollback.mdx) reports on the commit it returns to, with a description that says so. If it fails, that commit shows `failure`. The commit that was rolled back from keeps its last status, and commits pushed while automatic deploys are paused get none until you deploy.
+
 ## GitHub token
 
 Create a [GitHub personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with:

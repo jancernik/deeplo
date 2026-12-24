@@ -31,6 +31,7 @@ type fakeOps struct {
 	probe        func(context.Context) []service.HostProbe
 	reload       func(context.Context) error
 	deploy       func(context.Context, string, string, bool) ([]engine.QueuedRun, error)
+	rollback     func(project, host, release string) ([]engine.QueuedRun, error)
 	subscribe    func(int) *events.Subscription
 	logs         func(context.Context, service.LogsRequest, io.Writer) error
 }

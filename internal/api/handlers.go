@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/runlog"
 	"github.com/jancernik/deeplo/internal/state"
 )
@@ -39,11 +40,13 @@ type TargetStatus struct {
 	Host    string `json:"host"`
 	Repo    string `json:"repo"`
 	Branch  string `json:"branch"`
-	// One of in-sync, out-of-date, queued, deploying, failed, not-deployed.
+	// One of in-sync, out-of-date, queued, deploying, failed, not-deployed, rolled-back.
 	State  string              `json:"state"`
 	Head   string              `json:"head,omitempty"`
 	Latest *state.Deployment   `json:"latest,omitempty"`
 	Active []*state.Deployment `json:"active,omitempty"`
+	// Automatic deploys are paused since a rollback.
+	Held bool `json:"held,omitempty"`
 }
 
 type RunsResponse struct {
@@ -95,6 +98,19 @@ type DeployResponse struct {
 	Runs    []DeployRun `json:"runs"`
 }
 
+type ReleasesResponse struct {
+	// By host, newest first.
+	Releases []Release `json:"releases"`
+}
+
+type Release struct {
+	Host      string    `json:"host"`
+	ID        string    `json:"id"`
+	CommitSha string    `json:"commit_sha"`
+	CreatedAt time.Time `json:"created_at"`
+	Current   bool      `json:"current,omitempty"`
+}
+
 type DeployRun struct {
 	ID      string `json:"id"`
 	Project string `json:"project"`
@@ -140,6 +156,7 @@ func (server *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			Head:    target.Head,
 			Latest:  target.Latest,
 			Active:  target.Active,
+			Held:    target.Held,
 		}
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -254,6 +271,54 @@ func (server *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	writeQueuedRuns(w, runs)
+}
+
+func (server *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	if query.Get("project") == "" {
+		writeError(w, http.StatusBadRequest, "project is required")
+		return
+	}
+	if query.Has("release") && query.Get("release") == "" {
+		writeError(w, http.StatusBadRequest, "release is empty")
+		return
+	}
+	runs, err := server.config.Operations.Rollback(r.Context(), query.Get("project"), query.Get("host"), query.Get("release"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeQueuedRuns(w, runs)
+}
+
+func (server *Server) handleReleases(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	if query.Get("project") == "" {
+		writeError(w, http.StatusBadRequest, "project is required")
+		return
+	}
+	hosts, err := server.config.Operations.Releases(query.Get("project"), query.Get("host"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	response := ReleasesResponse{Releases: []Release{}}
+	for _, host := range hosts {
+		for _, release := range host.Releases {
+			response.Releases = append(response.Releases, Release{
+				Host:      host.Host,
+				ID:        release.ID,
+				CommitSha: release.CommitSha,
+				CreatedAt: release.CreatedAt,
+				Current:   release.ID == host.Current,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func writeQueuedRuns(w http.ResponseWriter, runs []engine.QueuedRun) {
 	response := DeployResponse{Targets: make([]string, len(runs)), Runs: make([]DeployRun, len(runs))}
 	for i, run := range runs {
 		response.Targets[i] = run.Project + "/" + run.Host

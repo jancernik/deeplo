@@ -69,4 +69,4 @@ See [Repository layout](../../configuration/repository-layout.mdx#deploy-trigger
 
 ## Retrying a failed deploy
 
-A failed deploy is **not** retried automatically. Each commit is dispatched once. To retry, trigger a new event by pushing a new commit or use [`deeplo deploy <project>`](../../reference/cli-reference.mdx#deeplo-deploy) to force an immediate redeploy of the current commit.
+A failed deploy is **not** retried automatically. Each commit is dispatched once. To retry, trigger a new event by pushing a new commit or use [`deeplo deploy <project>`](../../reference/cli-reference.mdx#deeplo-deploy) to force an immediate redeploy of the current commit. After a [rollback](../../guides/rollback.mdx), pushes do not deploy until you run that command.

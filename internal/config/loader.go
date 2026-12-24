@@ -63,6 +63,7 @@ func zeroSettings(root *yaml.Node) (map[string]bool, error) {
 		} `yaml:"repos"`
 		Projects []struct {
 			HealthTimeout *time.Duration `yaml:"health_timeout"`
+			KeepReleases  *int           `yaml:"keep_releases"`
 		} `yaml:"projects"`
 	}
 	if err := root.Decode(&set); err != nil {
@@ -77,6 +78,9 @@ func zeroSettings(root *yaml.Node) (map[string]bool, error) {
 	for i, project := range set.Projects {
 		if project.HealthTimeout != nil && *project.HealthTimeout == 0 {
 			zeros[fmt.Sprintf("projects[%d].health_timeout", i)] = true
+		}
+		if project.KeepReleases != nil && *project.KeepReleases == 0 {
+			zeros[fmt.Sprintf("projects[%d].keep_releases", i)] = true
 		}
 	}
 	return zeros, nil
@@ -155,6 +159,9 @@ func (config *Config) ApplyDefaults() {
 		}
 		if config.Projects[i].HealthTimeout == 0 {
 			config.Projects[i].HealthTimeout = 5 * time.Minute
+		}
+		if config.Projects[i].KeepReleases == 0 {
+			config.Projects[i].KeepReleases = 3
 		}
 		config.Projects[i].WatchPaths = config.Projects[i].EffectiveWatchPaths()
 	}

@@ -653,6 +653,15 @@ func TestApplyDefaults(t *testing.T) {
 			},
 		},
 		{
+			name:  "unset keep_releases defaults to 3",
+			input: Config{Projects: []Project{{Name: "p"}, {Name: "q", KeepReleases: 5}}},
+			check: func(t *testing.T, config *Config) {
+				if config.Projects[0].KeepReleases != 3 || config.Projects[1].KeepReleases != 5 {
+					t.Errorf("keep_releases: got %d and %d, want 3 and 5", config.Projects[0].KeepReleases, config.Projects[1].KeepReleases)
+				}
+			},
+		},
+		{
 			name:  "explicit empty persist_files opts out (stays empty)",
 			input: Config{Projects: []Project{{Name: "p", PersistFiles: []string{}}}},
 			check: func(t *testing.T, config *Config) {
@@ -1004,20 +1013,20 @@ func TestIndexes(t *testing.T) {
 func TestValidate_SettingsWithDefaultsMustBePositive(t *testing.T) {
 	const base = `hosts: [{name: h1, address: h, user: u, deploy_dir: /srv}]
 repos: [{name: r1, url: "git@github.com:o/r.git", poll_interval: %s}]
-projects: [{name: app, repo: r1, repo_subdir: app, targets: [h1], health_timeout: %s}]
+projects: [{name: app, repo: r1, repo_subdir: app, targets: [h1], health_timeout: %s, keep_releases: %s}]
 `
 	cases := []struct {
-		name, poll, health string
-		want               []string
+		name, poll, health, keep string
+		want                     []string
 	}{
-		{"zeros", "0", "0s", []string{"repos[0].poll_interval", "projects[0].health_timeout"}},
-		{"negative", "-1s", "-1s", []string{"repos[0].poll_interval", "projects[0].health_timeout"}},
-		{"empty uses the defaults", "", "", nil},
-		{"smallest", "1s", "1s", nil},
+		{"zeros", "0", "0s", "0", []string{"repos[0].poll_interval", "projects[0].health_timeout", "projects[0].keep_releases"}},
+		{"negative", "-1s", "-1s", "-1", []string{"repos[0].poll_interval", "projects[0].health_timeout", "projects[0].keep_releases"}},
+		{"empty uses the defaults", "", "", "", nil},
+		{"smallest", "1s", "1s", "1", nil},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			parsed, err := Parse(fmt.Appendf(nil, base, testCase.poll, testCase.health))
+			parsed, err := Parse(fmt.Appendf(nil, base, testCase.poll, testCase.health, testCase.keep))
 			if err != nil {
 				t.Fatal(err)
 			}

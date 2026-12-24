@@ -12,6 +12,8 @@ type DeployOptions struct {
 	PersistFiles []string
 	// Pulls newer images before the swap, so a failed pull leaves the host unchanged.
 	Pull bool
+	// Runs each service from the given image, by service name, without pulling or building.
+	PinnedImages map[string]string
 	// Receives the output of `docker compose pull` as it is produced, when set.
 	PullOutput io.Writer
 	// Receives the output of `docker compose up` as it is produced, when set.

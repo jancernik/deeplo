@@ -47,6 +47,7 @@ const integrationComposeYAML = `services:
   svc:
     image: busybox:latest
     command: ["sleep", "300"]
+    stop_grace_period: 0s
 `
 
 func requireGitAndCompose(t *testing.T) {
@@ -244,7 +245,8 @@ func setupIntegration(t *testing.T) *integrationEnv {
 	return env
 }
 
-// composeDown runs `docker compose -p app down` over the SSH server.
+// composeDown runs `docker compose -p app down` over the SSH server and removes the
+// release tags of the project.
 func (env *integrationEnv) composeDown(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -256,8 +258,9 @@ func (env *integrationEnv) composeDown(t *testing.T) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()                                                     //nolint:errcheck
-	_, _, _ = conn.Run(ctx, "docker compose -p app down --remove-orphans") //nolint:errcheck
+	defer conn.Close()                                                                                                                     //nolint:errcheck
+	_, _, _ = conn.Run(ctx, "docker compose -p app down --remove-orphans")                                                                 //nolint:errcheck
+	_, _, _ = conn.Run(ctx, "docker images --filter reference=deeplo.local/app --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi") //nolint:errcheck
 }
 
 func TestReloadTeardownRedeployCycle(t *testing.T) {

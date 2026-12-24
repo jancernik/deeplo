@@ -905,7 +905,7 @@ func TestReconcileProjectChanges_NoChanges_NoDeploy(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var dispatched int
-	engine.ReconcileProjectChanges(context.Background(), deployConfig, deployConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), deployConfig, deployConfig, store, noMirror,
 		func(_ context.Context, _ planner.RepoEvent) { dispatched++ },
 		slog.Default())
 	if dispatched != 0 {
@@ -932,7 +932,7 @@ func TestReconcileProjectChanges_ExtraFilesChanged_Redeploys(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var events []planner.RepoEvent
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) },
 		slog.Default())
 
@@ -965,7 +965,7 @@ func TestReconcileProjectChanges_ComposeFilesChanged_Redeploys(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var events []planner.RepoEvent
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) },
 		slog.Default())
 
@@ -989,7 +989,7 @@ func TestReconcileProjectChanges_OnlyWatchPathsChanged_NoDeploy(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var dispatched int
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, _ planner.RepoEvent) { dispatched++ },
 		slog.Default())
 	if dispatched != 0 {
@@ -1022,7 +1022,7 @@ func TestReconcileProjectChanges_HostFieldChanged_Redeploys(t *testing.T) {
 			seedRepoState(t, store, "myrepo", "main", "abc123")
 
 			var events []planner.RepoEvent
-			engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+			engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 				func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) },
 				slog.Default())
 
@@ -1065,7 +1065,7 @@ func TestReconcileProjectChanges_OnlyChangedHostTargetsRedeploy(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var redeployed []string
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, ev planner.RepoEvent) {
 			for _, target := range ev.ForcedTargets {
 				redeployed = append(redeployed, target.Project.Name)
@@ -1091,7 +1091,7 @@ func TestReconcileProjectChanges_NewProjectNotInOld_NoDeploy(t *testing.T) {
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var dispatched int
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, _ planner.RepoEvent) { dispatched++ },
 		slog.Default())
 	if dispatched != 0 {
@@ -1118,7 +1118,7 @@ func TestReconcileProjectChanges_NewTargetNotRedeployed_OnlyExistingTargets(t *t
 	seedRepoState(t, store, "myrepo", "main", "abc123")
 
 	var events []planner.RepoEvent
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, store, noMirror,
 		func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) },
 		slog.Default())
 
@@ -1143,7 +1143,7 @@ func TestReconcileProjectChanges_NilStore_Noop(t *testing.T) {
 	}
 
 	var dispatched int
-	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, nil,
+	engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, nil, noMirror,
 		func(_ context.Context, _ planner.RepoEvent) { dispatched++ },
 		slog.Default())
 	if dispatched != 0 {

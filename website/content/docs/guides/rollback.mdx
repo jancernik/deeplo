@@ -1,0 +1,66 @@
+---
+title: Rollback
+icon: Undo2
+description: Return a project to an earlier release.
+---
+
+A successful deploy that changes the commit, settings or images is recorded as a release: its commit and the exact image of each service. A rollback brings a release back, even when a tag like `latest` has moved since or the image was built on the host.
+
+```bash
+deeplo rollback <project>
+```
+
+Each host returns to its own previous release. If the latest deploy failed, it returns to the last one that succeeded. Use `--host` to roll back a single host.
+
+Another rollback after a successful one goes one release further back. A rollback that failed is tried again. The next successful deploy drops the releases you rolled back from.
+
+To go further back, list the releases and pick one:
+
+```bash
+deeplo rollback <project> --list
+deeplo rollback <project> --to <release>
+```
+
+The dashboard has a **Roll back** button for targets with an earlier release.
+
+## Automatic deploys pause
+
+After a rollback, the newest commit in git is still the one you rolled back from. <Deeplo /> therefore pauses the automatic deploys of the project on the hosts that were rolled back. Pushes, polling and daemon restarts do not deploy it.
+
+Push a fix, then deploy it and resume automatic deploys:
+
+```bash
+deeplo deploy <project>
+```
+
+The pause also ends when you change deploy settings of the project or host in the config, since that redeploys the newest commit. It stays if the rollback fails, and a rollback that a daemon restart interrupts is resumed.
+
+`deeplo deploys state` and the dashboard show which targets are paused.
+
+## When a rollback is refused
+
+The command refuses to queue a rollback when a selected host has no earlier release, or when `repo_subdir`, `compose_files`, `extra_files` or `persist_files` changed since the release. No host is rolled back then, so use `--host` to leave one out.
+
+A queued rollback fails before it changes the containers when:
+
+- an image of the release is no longer on the host
+- the commit is no longer available, which can happen some time after a force push
+- a service would start that was not part of the release
+
+Automatic deploys stay paused after such a failure. Pick another release with `--list` and `--to`, or deploy to resume.
+
+Releases are recorded from the first deploy with a version of <Deeplo /> that supports them, so a rollback needs two recorded releases after the update.
+
+## What is not rolled back
+
+Databases, volumes and [`persist_files`](../configuration/config-file/index.mdx) such as `.env` keep their current contents. Images mounted as a volume with `type: image` are not part of a release either. Check that the earlier version works with the current database schema before you roll back across a migration.
+
+## Old images
+
+Each host keeps the images of the last 3 releases of a project, including the current one. Set `keep_releases` on the project to change it. To keep an image, <Deeplo /> gives it an extra tag that starts with `deeplo.local/`.
+
+After a successful deploy, <Deeplo /> removes the images of older releases and failed deploys. It keeps an image that a container uses, stopped ones included, or that has other names. It never touches images it did not deploy, or the build cache.
+
+Removing a project from a host, or from the config, removes the images of its releases under the same rules. If an image exists only on the host, such as one loaded with `docker load`, give it another tag to keep it.
+
+`docker image prune` does not remove the images of releases. `docker image prune --all` does, and a rollback to those releases then fails.

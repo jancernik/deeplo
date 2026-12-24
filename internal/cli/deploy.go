@@ -22,6 +22,8 @@ With --pull, the deploy first pulls the newest images of services that are not
 built locally, so floating tags like latest pick up new releases. A failed pull
 leaves the host unchanged.
 
+The deploy also resumes automatic deploys that a rollback paused.
+
 The deploy runs asynchronously in the daemon and prints one run ID per host.
 A host that already has the same deploy queued reuses that run.
 Use 'deeplo deploys history' to monitor progress.

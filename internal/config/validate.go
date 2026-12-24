@@ -136,6 +136,9 @@ func (config *Config) Validate() []ValidationIssue {
 		if field := prefix + ".health_timeout"; project.HealthTimeout < 0 || config.zeros[field] {
 			add(field, "health_timeout must be more than 0, leave it out for the default of 5m")
 		}
+		if field := prefix + ".keep_releases"; project.KeepReleases < 0 || config.zeros[field] {
+			add(field, "keep_releases must be at least 1, leave it out for the default of 3")
+		}
 		if len(project.Targets) == 0 {
 			add(prefix+".targets", "at least one target host is required")
 		}

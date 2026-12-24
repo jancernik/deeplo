@@ -32,6 +32,8 @@ type Operations interface {
 	Probe(ctx context.Context) []service.HostProbe
 	Reload(ctx context.Context) error
 	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
+	Rollback(ctx context.Context, project, host, releaseID string) ([]engine.QueuedRun, error)
+	Releases(project, host string) ([]service.HostReleases, error)
 	Logs(ctx context.Context, request service.LogsRequest, w io.Writer) error
 }
 
@@ -68,6 +70,8 @@ func New(serverConfig Config) *Server {
 	mux.HandleFunc("POST /api/v1/probe", server.handleProbe)
 	mux.HandleFunc("POST /api/v1/reload", server.handleReload)
 	mux.HandleFunc("POST /api/v1/deploy", server.handleDeploy)
+	mux.HandleFunc("POST /api/v1/rollback", server.handleRollback)
+	mux.HandleFunc("GET /api/v1/releases", server.handleReleases)
 	mux.HandleFunc("GET /api/v1/logs", server.handleLogs)
 
 	server.httpServer = &http.Server{

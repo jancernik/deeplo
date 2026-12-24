@@ -89,6 +89,7 @@ type Project struct {
 	ExtraFiles    []string      `yaml:"extra_files"`
 	PersistFiles  []string      `yaml:"persist_files"`
 	HealthTimeout time.Duration `yaml:"health_timeout"`
+	KeepReleases  int           `yaml:"keep_releases"`
 }
 
 // Returns deploy_subdir, or the project name when it is unset.

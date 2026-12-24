@@ -97,10 +97,14 @@ func (githubReporter *Reporter) DeployStarted(ctx context.Context, info reporter
 	githubReporter.logger.Debug("deployment created",
 		"owner", deploymentContext.owner, "repo", deploymentContext.repo, "deployment_id", deploymentID)
 
-	if err := githubReporter.createDeploymentStatus(ctx, deploymentContext.owner, deploymentContext.repo, deploymentID, "in_progress", "Deployment started", logURL); err != nil {
+	description := "Deployment started"
+	if info.Rollback {
+		description = "Rollback started"
+	}
+	if err := githubReporter.createDeploymentStatus(ctx, deploymentContext.owner, deploymentContext.repo, deploymentID, "in_progress", description, logURL); err != nil {
 		githubReporter.logger.Warn("deployment status in_progress failed", "err", err)
 	}
-	if err := githubReporter.createCommitStatus(ctx, deploymentContext, "pending", "Deployment started", logURL); err != nil {
+	if err := githubReporter.createCommitStatus(ctx, deploymentContext, "pending", description, logURL); err != nil {
 		githubReporter.logger.Warn("commit status pending failed", "err", err)
 	}
 

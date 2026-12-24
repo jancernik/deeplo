@@ -1,7 +1,10 @@
 // Package state persists deployment records and per-repo poll state to the local filesystem as JSON files.
 package state
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type DeploymentStatus string
 
@@ -42,13 +45,15 @@ type Deployment struct {
 	Status        DeploymentStatus `json:"status"`
 	TriggerSource string           `json:"trigger_source,omitempty"`
 	Pull          bool             `json:"pull,omitempty"`
-	QueuedAt      time.Time        `json:"queued_at,omitzero"`
-	StartedAt     time.Time        `json:"started_at,omitzero"`
-	CompletedAt   *time.Time       `json:"completed_at,omitempty"`
-	Error         string           `json:"error,omitempty"`
-	ReportToken   string           `json:"report_token,omitempty"`
-	ReportStatus  string           `json:"report_status,omitempty"`
-	ReportError   string           `json:"report_error,omitempty"`
+	// The release a rollback restores.
+	ReleaseID    string     `json:"release_id,omitempty"`
+	QueuedAt     time.Time  `json:"queued_at,omitzero"`
+	StartedAt    time.Time  `json:"started_at,omitzero"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	ReportToken  string     `json:"report_token,omitempty"`
+	ReportStatus string     `json:"report_status,omitempty"`
+	ReportError  string     `json:"report_error,omitempty"`
 }
 
 // Returns what started the run, marked when it pulled images.
@@ -60,6 +65,14 @@ func (deployment *Deployment) Trigger() string {
 		return "pull"
 	}
 	return deployment.TriggerSource + "+pull"
+}
+
+// Prefix of the error of a run that ended because the daemon stopped.
+const interruptedPrefix = "interrupted: "
+
+// Reports whether the daemon stopped before the run finished.
+func (deployment *Deployment) Interrupted() bool {
+	return deployment.Status == StatusCancelled || strings.HasPrefix(deployment.Error, interruptedPrefix)
 }
 
 // Returns when the run was queued, or when it started for records that

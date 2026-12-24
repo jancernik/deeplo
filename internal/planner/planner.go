@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/state"
 )
 
 type TriggerSource string
@@ -17,6 +18,7 @@ const (
 	TriggerReconcileProjectChange TriggerSource = "change"
 	TriggerResume                 TriggerSource = "resume"
 	TriggerRedeploy               TriggerSource = "redeploy"
+	TriggerRollback               TriggerSource = "rollback"
 )
 
 // Describes a Git push for a specific repo, received via webhook or detected via polling.
@@ -31,6 +33,8 @@ type RepoEvent struct {
 	Redeploy      bool
 	// Pulls the newest images before bringing the services up.
 	Pull bool
+	// Restores the images of this release. Set on rollbacks, with its commit and one target.
+	Release *state.Release
 }
 
 type DeployTarget struct {
