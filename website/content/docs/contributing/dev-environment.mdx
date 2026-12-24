@@ -122,6 +122,7 @@ It resets the environment, starts it in the mode and checks:
 
 - the first deploy of every project
 - a push deployed by webhook and served by the app
+- a rollback of files and of a built image, paused pushes, and the return to the newest commit
 - failed deploys for a missing image and an unhealthy container, and the recovery
 - a host added to a project in the config, and one removed
 - a changed host key refused, other hosts unaffected, and the recovery
