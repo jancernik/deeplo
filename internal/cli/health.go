@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jancernik/deeplo/internal/api"
 )
 
 func HealthCmd() *cobra.Command {
@@ -44,11 +46,12 @@ func healthNative(cmd *cobra.Command) error {
 	switch {
 	case sockErr == nil:
 		fmt.Fprintf(out, "Socket:   present\n") //nolint:errcheck
-		version, uptime, ok := healthPingDaemon(cmd.Context())
+		health, ok := healthPingDaemon(cmd.Context())
 		if ok {
-			fmt.Fprintf(out, "Daemon:   reachable\n")   //nolint:errcheck
-			fmt.Fprintf(out, "Version:  %s\n", version) //nolint:errcheck
-			fmt.Fprintf(out, "Uptime:   %s\n", uptime)  //nolint:errcheck
+			fmt.Fprintf(out, "Daemon:   reachable\n")          //nolint:errcheck
+			fmt.Fprintf(out, "Version:  %s\n", health.Version) //nolint:errcheck
+			fmt.Fprintf(out, "Uptime:   %s\n", health.Uptime)  //nolint:errcheck
+			printUpdateNotice(cmd, health)
 		} else {
 			fmt.Fprintf(out, "Daemon:   unreachable\n") //nolint:errcheck
 		}
@@ -69,25 +72,23 @@ func healthNative(cmd *cobra.Command) error {
 
 func healthSocket(cmd *cobra.Command) error {
 	out := cmd.OutOrStdout()
-	version, uptime, ok := healthPingDaemon(cmd.Context())
+	health, ok := healthPingDaemon(cmd.Context())
 	if !ok {
 		errOut := cmd.ErrOrStderr()
 		fmt.Fprintf(errOut, "deeplo daemon is not reachable.\n") //nolint:errcheck
 		fmt.Fprintf(errOut, "Socket:   %s\n", adminSocket())     //nolint:errcheck
 		return errSilentExit
 	}
-	fmt.Fprintf(out, "Daemon:   reachable\n")   //nolint:errcheck
-	fmt.Fprintf(out, "Version:  %s\n", version) //nolint:errcheck
-	fmt.Fprintf(out, "Uptime:   %s\n", uptime)  //nolint:errcheck
+	fmt.Fprintf(out, "Daemon:   reachable\n")          //nolint:errcheck
+	fmt.Fprintf(out, "Version:  %s\n", health.Version) //nolint:errcheck
+	fmt.Fprintf(out, "Uptime:   %s\n", health.Uptime)  //nolint:errcheck
+	printUpdateNotice(cmd, health)
 	return nil
 }
 
-var healthPingDaemon = func(ctx context.Context) (version, uptime string, ok bool) {
-	resp, err := daemonClient().Health(ctx)
-	if err != nil {
-		return "", "", false
-	}
-	return resp.Version, resp.Uptime, true
+var healthPingDaemon = func(ctx context.Context) (*api.HealthResponse, bool) {
+	health, err := daemonClient().Health(ctx)
+	return health, err == nil
 }
 
 func boolLabel(b bool, yes, no string) string {

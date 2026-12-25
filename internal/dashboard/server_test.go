@@ -201,3 +201,19 @@ func TestStartAndShutdown(t *testing.T) {
 		t.Error("still serving after Shutdown")
 	}
 }
+
+func TestUpdateNotice(t *testing.T) {
+	fixture := newFixture(t)
+	available := ""
+	fixture.server.config.UpdateAvailable = func() string { return available }
+	if _, body := fixture.get(t, "/"); strings.Contains(body, "<footer>") {
+		t.Errorf("without an update:\n%s", body)
+	}
+	available = "9.9.9"
+	if _, body := fixture.get(t, "/"); !strings.Contains(body, `<a href="https://github.com/jancernik/deeplo/releases/tag/v9.9.9">deeplo 9.9.9 is available</a>`) {
+		t.Errorf("with an update:\n%s", body)
+	}
+	if body := readBody(t, serve(t, fixture.server, http.MethodGet, "/login", nil, nil)); strings.Contains(body, "9.9.9") {
+		t.Error("the login page should not show versions")
+	}
+}

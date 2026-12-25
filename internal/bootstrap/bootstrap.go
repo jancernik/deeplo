@@ -110,6 +110,8 @@ type Config struct {
 
 	LogRetentionDays int
 
+	UpdateCheck bool
+
 	GitHubWebhookSecretFile string
 	GitHubTokenFile         string
 	GitHubEnvironment       string
@@ -253,6 +255,8 @@ func LoadEnvFrom(getenv func(string) string) *Config {
 		LogColor:  envBoolDefault("DEEPLO_LOG_COLOR", true),
 
 		LogRetentionDays: envInt("DEEPLO_LOG_RETENTION_DAYS", 14),
+
+		UpdateCheck: envBoolDefault("DEEPLO_UPDATE_CHECK", true),
 
 		GitHubWebhookSecretFile: envString("DEEPLO_GITHUB_WEBHOOK_SECRET_FILE", ""),
 		GitHubTokenFile:         envString("DEEPLO_GITHUB_TOKEN_FILE", ""),

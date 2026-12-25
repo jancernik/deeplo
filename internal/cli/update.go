@@ -1,26 +1,25 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jancernik/deeplo/internal/api"
 	"github.com/jancernik/deeplo/internal/build"
+	"github.com/jancernik/deeplo/internal/updates"
 )
 
-const (
-	githubRepo = "jancernik/deeplo"
-	installDir = "/usr/local/bin"
-)
+const installDir = "/usr/local/bin"
 
 func UpdateCmd() *cobra.Command {
 	var version string
@@ -49,7 +48,7 @@ func runUpdate(cmd *cobra.Command, version string, force bool) error {
 	if version == "" {
 		fmt.Fprintln(out, "Fetching latest version...") //nolint:errcheck
 		var err error
-		version, err = fetchLatestVersion()
+		version, err = fetchLatestVersion(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -106,44 +105,14 @@ func runUpdate(cmd *cobra.Command, version string, force bool) error {
 	return nil
 }
 
-// Redirects to the newest release tag, outside the GitHub API rate limit.
-var latestReleaseURL = fmt.Sprintf("https://github.com/%s/releases/latest", githubRepo)
-
-var fetchLatestVersion = func() (string, error) {
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Head(latestReleaseURL) //nolint:noctx
-	if err != nil {
-		return "", fmt.Errorf("fetch latest version: %w", err)
-	}
-	resp.Body.Close() //nolint:errcheck
-	location := resp.Header.Get("Location")
-	if location == "" {
-		return "", fmt.Errorf("fetch latest version: GitHub returned HTTP %d", resp.StatusCode)
-	}
-	return parseReleaseTag(location)
-}
-
-var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$`)
-
-func parseReleaseTag(location string) (string, error) {
-	_, tag, _ := strings.Cut(location, "/releases/tag/")
-	if !releaseTag.MatchString(tag) {
-		return "", fmt.Errorf("fetch latest version: no release found at %s", location)
-	}
-	return tag, nil
-}
+var fetchLatestVersion = updates.LatestTag
 
 var fetchBinary = func(out io.Writer, version, dst string) error {
 	arch, err := detectArch()
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/deeplo_linux_%s", githubRepo, version, arch)
+	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/deeplo_linux_%s", updates.Repo, version, arch)
 	fmt.Fprintf(out, "Downloading deeplo %s (linux/%s)...\n", strings.TrimPrefix(version, "v"), arch) //nolint:errcheck
 
 	resp, err := http.Get(url) //nolint:noctx
@@ -192,4 +161,33 @@ var installBinaryTo = func(src, dst string) error {
 	c.Stderr = os.Stderr
 	c.Stdin = os.Stdin
 	return c.Run()
+}
+
+// Bounds how long a daemon that does not answer can delay a command.
+const updateNoticeTimeout = 500 * time.Millisecond
+
+// Asks the daemon whether it found a newer version and tells so on stderr. Prints
+// nothing when the daemon does not answer.
+func checkUpdateNotice(cmd *cobra.Command) {
+	ctx, cancel := context.WithTimeout(cmd.Context(), updateNoticeTimeout)
+	defer cancel()
+	if health, err := daemonClient().Health(ctx); err == nil {
+		printUpdateNotice(cmd, health)
+	}
+}
+
+func printUpdateNotice(cmd *cobra.Command, health *api.HealthResponse) {
+	native := checkNativeInstall() == nil
+	var notice string
+	switch {
+	case health.UpdateAvailable == "":
+		return
+	case native && health.UpdateAvailable == build.Version:
+		notice = fmt.Sprintf("The daemon still runs deeplo %s. Run 'deeplo service restart' to switch to %s.", health.Version, build.Version)
+	case native:
+		notice = fmt.Sprintf("deeplo %s is available. Run 'deeplo update' to install it.", health.UpdateAvailable)
+	default:
+		notice = fmt.Sprintf("deeplo %s is available. Pull the new image to update.", health.UpdateAvailable)
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), notice) //nolint:errcheck
 }
