@@ -77,6 +77,12 @@ The Docker image already sets `DEEPLO_DATA_DIR` to `/var/lib/deeplo`.
 | `DEEPLO_LOG_COLOR`          | `true`   | Enable color output in `pretty` format.             |
 | `DEEPLO_LOG_RETENTION_DAYS` | `14`     | Log file retention in days. `0` means keep forever. |
 
+### Updates
+
+| Variable              | Default | Description                                                                                |
+| --------------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `DEEPLO_UPDATE_CHECK` | `true`  | Ask GitHub once a day whether a newer release exists. It is never installed automatically. |
+
 ### GitHub integration
 
 | Variable                            | Default                  | Description                                                                                |

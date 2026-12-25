@@ -36,6 +36,7 @@ import (
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/ssh"
 	"github.com/jancernik/deeplo/internal/state"
+	"github.com/jancernik/deeplo/internal/updates"
 	"github.com/jancernik/deeplo/internal/utils"
 	"github.com/jancernik/deeplo/internal/webhook"
 )
@@ -286,19 +287,23 @@ func (app *App) Run(ctx context.Context) error {
 		Logger:    app.logger,
 	})
 
+	updateChecker := updates.NewChecker(build.Version, app.env.UpdateCheck, app.logger)
+	updateChecker.Start(intakeCtx)
+
 	app.adminServer = api.New(api.Config{
-		SocketPath: app.env.UnixSocket,
-		AdminGroup: app.env.AdminGroup,
-		StartedAt:  startedAt,
-		Version:    build.Version,
-		Operations: operations,
-		Logger:     app.logger,
+		SocketPath:      app.env.UnixSocket,
+		AdminGroup:      app.env.AdminGroup,
+		StartedAt:       startedAt,
+		Version:         build.Version,
+		UpdateAvailable: updateChecker.Available,
+		Operations:      operations,
+		Logger:          app.logger,
 	})
 	if err := app.adminServer.Start(); err != nil {
 		return fmt.Errorf("admin server: %w", err)
 	}
 	if app.env.Dashboard {
-		if err := app.startDashboard(operations, dashboardToken); err != nil {
+		if err := app.startDashboard(operations, dashboardToken, updateChecker.Available); err != nil {
 			return err
 		}
 	}
@@ -362,14 +367,15 @@ func (app *App) Run(ctx context.Context) error {
 	return nil
 }
 
-func (app *App) startDashboard(operations dashboard.Operations, token string) error {
+func (app *App) startDashboard(operations dashboard.Operations, token string, updateAvailable func() string) error {
 	server, err := dashboard.New(dashboard.Config{
-		Port:       app.env.DashboardPort,
-		Token:      token,
-		SessionTTL: app.env.DashboardSessionTTL(),
-		Version:    build.Version,
-		Operations: operations,
-		Logger:     app.logger.With("component", "dashboard"),
+		Port:            app.env.DashboardPort,
+		Token:           token,
+		SessionTTL:      app.env.DashboardSessionTTL(),
+		Version:         build.Version,
+		UpdateAvailable: updateAvailable,
+		Operations:      operations,
+		Logger:          app.logger.With("component", "dashboard"),
 	})
 	if err != nil {
 		return err

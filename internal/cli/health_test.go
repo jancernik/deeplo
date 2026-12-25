@@ -34,8 +34,8 @@ func overrideHealthPingDaemon(t *testing.T, version, uptime string, ok bool) {
 	t.Helper()
 	orig := healthPingDaemon
 	t.Cleanup(func() { healthPingDaemon = orig })
-	healthPingDaemon = func(_ context.Context) (string, string, bool) {
-		return version, uptime, ok
+	healthPingDaemon = func(context.Context) (*api.HealthResponse, bool) {
+		return &api.HealthResponse{Version: version, Uptime: uptime}, ok
 	}
 }
 

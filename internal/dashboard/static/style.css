@@ -96,6 +96,15 @@ main {
   padding: 24px 16px;
 }
 
+footer {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 16px 24px;
+  font-size: 13px;
+}
+
+footer a { color: var(--muted); }
+
 h1 {
   margin: 0 0 20px;
   font-size: 1.75rem;
