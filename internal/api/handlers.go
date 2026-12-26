@@ -18,6 +18,8 @@ type HealthResponse struct {
 	OK      bool   `json:"ok"`
 	Version string `json:"version"`
 	Uptime  string `json:"uptime"`
+	// The newest version when it is newer than the running one.
+	UpdateAvailable string `json:"update_available,omitempty"`
 }
 
 type DeploymentsResponse struct {
@@ -120,11 +122,15 @@ type DeployRun struct {
 }
 
 func (server *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, HealthResponse{
+	response := HealthResponse{
 		OK:      true,
 		Version: server.config.Version,
 		Uptime:  time.Since(server.config.StartedAt).Round(time.Second).String(),
-	})
+	}
+	if server.config.UpdateAvailable != nil {
+		response.UpdateAvailable = server.config.UpdateAvailable()
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (server *Server) handleDeployments(w http.ResponseWriter, _ *http.Request) {

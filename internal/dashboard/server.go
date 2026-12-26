@@ -23,6 +23,7 @@ import (
 	"github.com/jancernik/deeplo/internal/httpstream"
 	"github.com/jancernik/deeplo/internal/service"
 	"github.com/jancernik/deeplo/internal/state"
+	"github.com/jancernik/deeplo/internal/updates"
 	"github.com/jancernik/deeplo/internal/utils"
 )
 
@@ -50,8 +51,10 @@ type Config struct {
 	Token      string
 	SessionTTL time.Duration
 	Version    string
-	Operations Operations
-	Logger     *slog.Logger
+	// Returns a version newer than Version, or "". Optional.
+	UpdateAvailable func() string
+	Operations      Operations
+	Logger          *slog.Logger
 }
 
 type Server struct {
@@ -76,6 +79,7 @@ var templateFuncs = template.FuncMap{
 	},
 	"targetBadges": targetBadges,
 	"runBadge":     runBadge,
+	"releaseURL":   updates.ReleaseURL,
 }
 
 // Builds the server and parses every template, so a broken one fails startup.
@@ -203,8 +207,10 @@ func safeNext(next string) string {
 }
 
 type pageData struct {
-	Title    string
-	Version  string
+	Title   string
+	Version string
+	// A version newer than Version, or "".
+	Update   string
 	SignedIn bool
 	Nav      string
 	Error    string
@@ -234,6 +240,9 @@ type pageData struct {
 func (server *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
 	data.Version = server.config.Version
 	data.SignedIn = server.sessions.valid(r)
+	if server.config.UpdateAvailable != nil {
+		data.Update = server.config.UpdateAvailable()
+	}
 	entry := "base"
 	if r.URL.Query().Has("partial") && server.templates[name].Lookup("live") != nil {
 		entry = "live"

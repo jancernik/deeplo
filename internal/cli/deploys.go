@@ -39,7 +39,11 @@ until the next manual deploy.`,
 			if err != nil {
 				return err
 			}
-			return printStatusTable(cmd, resp)
+			if err := printStatusTable(cmd, resp); err != nil {
+				return err
+			}
+			checkUpdateNotice(cmd)
+			return nil
 		},
 	}
 }

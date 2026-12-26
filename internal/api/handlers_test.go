@@ -491,3 +491,11 @@ func TestMethodRouting(t *testing.T) {
 		t.Fatalf("status = %d, want 405", recorder.Code)
 	}
 }
+
+func TestHandleHealth_NamesAnAvailableUpdate(t *testing.T) {
+	server, _ := newTestServer(t, nil)
+	server.config.UpdateAvailable = func() string { return "1.3.0" }
+	if response := decode[HealthResponse](t, do(t, server, http.MethodGet, "/api/v1/health")); response.UpdateAvailable != "1.3.0" {
+		t.Errorf("response = %+v", response)
+	}
+}
