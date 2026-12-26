@@ -65,9 +65,24 @@ triggered() {
 		awk -v trigger="$3" 'NR == 2 { for (i = 1; i <= NF; i++) if ($i == trigger) found = 1 } END { exit !found }'
 }
 
-deployed_by_webhook() { reported "$1" "$2" success && triggered "$1" "$2" webhook; }
+deployed_by() { reported "$2" "$3" success && triggered "$2" "$3" "$1"; }
+
+deployed_by_webhook() { deployed_by webhook "$@"; }
 
 serves() { [[ "$(curl -fs "http://127.0.0.1:$((port_base + 100 + $1))")" == "web $2" ]]; }
+
+app_version() { cat "$state/apps/$1/version"; }
+
+# Succeeds when automatic deploys of the project to the host are paused after a rollback.
+rolled_back() {
+	"$dev" cli deploys state 2>/dev/null |
+		awk -v project="$1" -v host="$2" '$1 == project && $2 == host && $3 == "rolled-back" { found = 1 } END { exit !found }'
+}
+
+# Prints the image that the project's container runs on the host.
+running_image() { docker exec "deeplo-dev-$2" docker inspect --format '{{.Image}}' "$1-$1-1"; }
+
+runs_image() { [[ "$(running_image "$1" "$2")" == "$3" ]]; }
 
 serves_nothing() { ! curl -fs "http://127.0.0.1:$((port_base + 100 + $1))"; }
 
@@ -113,6 +128,29 @@ step_run push web
 wait_for 30 "web deploys on vm-1 by webhook" deployed_by_webhook web vm-1
 wait_for 30 "web deploys on vm-2 by webhook" deployed_by_webhook web vm-2
 wait_for 10 "vm-2 serves the new version" serves 2 2
+
+step "Rollback"
+api_image="$(running_image api vm-1)"
+step_run push api
+wait_for 60 "api deploys a new build" deployed_by_webhook api vm-1
+! runs_image api vm-1 "$api_image" || fail "The new build of api has the same image."
+step_run cli rollback api
+wait_for 60 "a rollback restores the built image" runs_image api vm-1 "$api_image"
+step_run push api
+step_run cli deploy api
+wait_for 60 "a manual deploy finds a push made during the pause" deployed_by redeploy api vm-1
+step_run cli rollback web --host vm-1
+wait_for 30 "a rollback restores the repo files" serves 1 1
+wait_for 10 "the host shows as rolled back" rolled_back web vm-1
+step_run push web
+wait_for 30 "other hosts still deploy pushes" serves 2 "$(app_version web)"
+step_run reload
+# Leaves time for a wrong deploy to finish.
+sleep 5
+wait_for 10 "a push and a restart leave the rollback in place" serves 1 1
+wait_for 10 "the host still shows as rolled back" rolled_back web vm-1
+step_run cli deploy web --host vm-1
+wait_for 30 "a manual deploy returns to the newest commit" serves 1 "$(app_version web)"
 
 step "Failures"
 step_run break web

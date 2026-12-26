@@ -9,6 +9,8 @@ type DeployInfo struct {
 	CommitSHA   string
 	ProjectName string
 	HostName    string
+	// The deploy returns to an earlier release.
+	Rollback bool
 }
 
 // Reports deploy lifecycle events to an external system.

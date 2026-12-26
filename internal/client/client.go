@@ -5,6 +5,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -206,10 +207,7 @@ func (client *Client) Reload(ctx context.Context) (*api.ReloadResponse, error) {
 }
 
 func (client *Client) Deploy(ctx context.Context, project, host string, pull bool) (*api.DeployResponse, error) {
-	query := url.Values{"project": {project}}
-	if host != "" {
-		query.Set("host", host)
-	}
+	query := targetQuery(project, host)
 	if pull {
 		query.Set("pull", "true")
 	}
@@ -218,6 +216,36 @@ func (client *Client) Deploy(ctx context.Context, project, host string, pull boo
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// Queues a rollback. An empty release selects the previous one of each host.
+func (client *Client) Rollback(ctx context.Context, project, host, release string) (*api.DeployResponse, error) {
+	query := targetQuery(project, host)
+	if release != "" {
+		query.Set("release", release)
+	}
+	var resp api.DeployResponse
+	if err := client.post(ctx, withQuery("/api/v1/rollback", query), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (client *Client) Releases(ctx context.Context, project, host string) (*api.ReleasesResponse, error) {
+	var resp api.ReleasesResponse
+	if err := client.get(ctx, withQuery("/api/v1/releases", targetQuery(project, host)), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// Selects a project on every host, or only on host.
+func targetQuery(project, host string) url.Values {
+	query := url.Values{"project": {project}}
+	if host != "" {
+		query.Set("host", host)
+	}
+	return query
 }
 
 func withQuery(path string, query url.Values) string {
@@ -269,6 +297,9 @@ func (client *Client) decode(resp *http.Response, out any) error {
 	if resp.StatusCode >= 400 {
 		if message := errorMessage(resp); message != "" {
 			return fmt.Errorf("%s", message)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return errors.New("the running daemon does not support this command, restart it after an update")
 		}
 		return fmt.Errorf("server returned %s", resp.Status)
 	}

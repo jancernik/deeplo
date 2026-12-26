@@ -84,6 +84,9 @@ func (config *Config) Validate() []ValidationIssue {
 		default:
 			add(prefix+".trigger_mode", "unknown trigger mode %q, must be webhook, poll, or hybrid", repo.TriggerMode)
 		}
+		if field := prefix + ".poll_interval"; repo.PollInterval < 0 || config.zeros[field] {
+			add(field, "poll_interval must be more than 0, leave it out for the default of 60s")
+		}
 	}
 
 	// Projects
@@ -130,8 +133,11 @@ func (config *Config) Validate() []ValidationIssue {
 				add(fmt.Sprintf("%s.persist_files[%d]", prefix, j), "%v", err)
 			}
 		}
-		if project.HealthTimeout < 0 {
-			add(prefix+".health_timeout", "health_timeout must be positive")
+		if field := prefix + ".health_timeout"; project.HealthTimeout < 0 || config.zeros[field] {
+			add(field, "health_timeout must be more than 0, leave it out for the default of 5m")
+		}
+		if field := prefix + ".keep_releases"; project.KeepReleases < 0 || config.zeros[field] {
+			add(field, "keep_releases must be at least 1, leave it out for the default of 3")
 		}
 		if len(project.Targets) == 0 {
 			add(prefix+".targets", "at least one target host is required")

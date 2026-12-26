@@ -6,6 +6,8 @@
   --muted: hsl(0, 0%, 45.1%);
   --muted-bg: hsl(0, 0%, 96.1%);
   --card: hsl(0, 0%, 99.7%);
+  --popover: hsl(0, 0%, 100%);
+  --popover-fg: hsl(0, 0%, 15.1%);
   --secondary: hsl(0, 0%, 96.1%);
   --accent: hsl(0, 0%, 94.1%);
   --accent-fg: hsl(0, 0%, 9%);
@@ -24,6 +26,8 @@
     --muted: hsl(0, 0%, 60%);
     --muted-bg: hsl(0, 0%, 8%);
     --card: hsl(0, 0%, 4%);
+    --popover: hsl(0, 0%, 4%);
+    --popover-fg: hsl(0, 0%, 98%);
     --secondary: hsl(0, 0%, 12.9%);
     --accent: hsl(0, 0%, 15%);
     --accent-fg: hsl(0, 0%, 100%);
@@ -233,11 +237,32 @@ td:last-child:has(form) { text-align: right; }
   font-weight: 500;
 }
 
+.badge[data-tip] { cursor: help; }
+
 .badge-in-sync, .badge-success { color: var(--green); }
-.badge-out-of-date { color: var(--amber); }
+.badge-out-of-date, .badge-rolled-back { color: var(--amber); }
 .badge-queued, .badge-pending, .badge-deploying, .badge-running { color: var(--primary); }
 .badge-failed { color: var(--red); }
-.badge-not-deployed, .badge-skipped, .badge-cancelled { color: var(--muted); }
+.badge-not-deployed, .badge-paused, .badge-skipped, .badge-cancelled { color: var(--muted); }
+
+/* Matches the docs popover, with a solid background to stay readable over table rows. */
+.tooltip {
+  position: fixed;
+  z-index: 2;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--popover);
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  color: var(--popover-fg);
+  font-size: 14px;
+  line-height: 20px;
+  pointer-events: none;
+}
+
+.tooltip[hidden] { display: none; }
 
 .banner {
   margin-bottom: 16px;
@@ -308,6 +333,9 @@ td:last-child:has(form) { text-align: right; }
     overflow: hidden;
     text-overflow: ellipsis;
   }
+
+  td[data-label="State"] { white-space: normal; }
+  td .badge { margin-bottom: 3px; white-space: nowrap; }
 
   td[data-label]::before {
     content: attr(data-label);

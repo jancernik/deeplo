@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/planner"
 	"github.com/jancernik/deeplo/internal/state"
 )
@@ -18,6 +19,8 @@ const (
 	StateDeploying   TargetState = "deploying"
 	StateFailed      TargetState = "failed"
 	StateNotDeployed TargetState = "not-deployed"
+	// A rollback succeeded and automatic deploys are still paused.
+	StateRolledBack TargetState = "rolled-back"
 )
 
 // The deploy status of one configured project and host.
@@ -33,6 +36,11 @@ type TargetStatus struct {
 	Latest *state.Deployment
 	// Pending and running runs, oldest first.
 	Active []*state.Deployment
+	// Automatic deploys are paused since a rollback.
+	Held bool
+	// The release a rollback restores by default, or nil when there is none that the
+	// current settings allow.
+	Rollback *state.Release
 }
 
 type Status struct {
@@ -78,6 +86,18 @@ func (service *Service) Status(ctx context.Context) (*Status, error) {
 			Latest:  latestByTarget[key],
 			Active:  activeByTarget[key],
 		}
+		releases, err := service.options.Store.GetReleases(key.project, key.host)
+		if err != nil {
+			// The dispatcher does not deploy such a target automatically either.
+			service.options.Logger.Error("could not read the releases of a target", "err", err)
+			targetStatus.Held = true
+		} else {
+			targetStatus.Held = releases.Hold != nil
+			release := rollbackRelease(releases, targetStatus.Latest)
+			if release != nil && engine.CheckReleaseSettings(release, target.Project) == nil {
+				targetStatus.Rollback = release
+			}
+		}
 		targetStatus.State = service.targetState(ctx, target, targetStatus)
 		status.Targets = append(status.Targets, targetStatus)
 	}
@@ -98,6 +118,8 @@ func (service *Service) targetState(ctx context.Context, target planner.DeployTa
 		return StateNotDeployed
 	case latest.Status == state.StatusFailed:
 		return StateFailed
+	case status.Held && latest.ReleaseID != "":
+		return StateRolledBack
 	case status.Head == "" || latest.CommitSha == status.Head:
 		return StateInSync
 	case service.untouchedSince(ctx, target, latest.CommitSha, status.Head):

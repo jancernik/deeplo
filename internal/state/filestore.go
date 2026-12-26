@@ -282,10 +282,10 @@ func (store *FileStore) RecoverInterruptedRuns() (failed, cancelled int, err err
 		switch deployment.Status {
 		case StatusRunning:
 			deployment.Status = StatusFailed
-			deployment.Error = "interrupted: daemon shutdown while the run was in progress"
+			deployment.Error = interruptedPrefix + "daemon shutdown while the run was in progress"
 		case StatusPending:
 			deployment.Status = StatusCancelled
-			deployment.Error = "interrupted: daemon stopped before the deploy started"
+			deployment.Error = interruptedPrefix + "daemon stopped before the deploy started"
 		default:
 			return false
 		}

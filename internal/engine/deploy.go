@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
@@ -80,15 +81,19 @@ func DeployTarget(
 		CommitSHA:   event.CommitSha,
 		ProjectName: project.Name,
 		HostName:    host.Name,
+		Rollback:    event.Release != nil,
 	}
 	reportToken := deployReporter.DeployStarted(ctx, reporterInfo, logURL)
 	deployment.ReportToken = reportToken
 
-	deployErr := runDeploy(ctx, env, target, event, sshEnv, dialer, runLog, log, logger)
+	deployErr := runDeploy(ctx, env, target, event, deployment, sshEnv, dialer, store, runLog, log, logger)
 
 	elapsed := time.Since(startedAt).Round(time.Millisecond)
 
 	summary := ConciseSummary(deployErr, host.Name)
+	if event.Release != nil {
+		summary = rollbackSummary(deployErr, host.Name)
+	}
 	if deployErr != nil {
 		runLog.Println("")
 		runLog.Logf("Deploy FAILED in %s - %s", elapsed, summary)
@@ -173,6 +178,9 @@ func writeRunHeader(env *bootstrap.Config, run *state.Deployment, target planner
 	if run.Pull {
 		runLog.Println("Pull:     newest images")
 	}
+	if run.ReleaseID != "" {
+		runLog.Println("Release:  " + run.ReleaseID)
+	}
 	runLog.Println("Queued:   " + run.QueuedAt.Format(time.RFC3339))
 	if err := runLog.Close(); err != nil {
 		logger.Warn("close run log", "id", run.ID, "err", err)
@@ -206,8 +214,10 @@ func runDeploy(
 	env *bootstrap.Config,
 	target planner.DeployTarget,
 	event planner.RepoEvent,
+	run *state.Deployment,
 	sshEnv []string,
 	dialer ssh.Dialer,
+	store *state.FileStore,
 	runLog *runlog.RunLog,
 	connLog *slog.Logger,
 	logger *slog.Logger,
@@ -261,12 +271,36 @@ func runDeploy(
 		}
 	}()
 
-	if event.Pull {
+	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
+	keeper := &releaseKeeper{executor: executor, store: store, project: project, run: run, runLog: runLog, logger: connLog}
+	images := hostImagesLock(host)
+	images.RLock()
+	unlock := sync.OnceFunc(images.RUnlock)
+	defer unlock()
+	before, beforeErr := executor.ContainerSources(ctx)
+	if beforeErr != nil {
+		connLog.Warn("could not list the images before the deploy", "err", beforeErr)
+	}
+	var pins map[string]string
+	if event.Release != nil {
+		if err := keeper.tag(ctx, event.Release.Images); err != nil {
+			runLog.Logf("FAILED: %v. The host was not changed", err)
+			runLog.Logf("Run 'deeplo rollback %s --list' to pick another release", project.Name)
+			return fmt.Errorf("release images: %w", err)
+		}
+		pins = make(map[string]string, len(event.Release.Images))
+		for _, image := range event.Release.Images {
+			pins[image.Service] = image.Tag
+		}
+	}
+	switch {
+	case event.Release != nil:
+		runLog.Logf("Restoring the images of release %s and running docker compose up in %s", event.Release.ID, remoteDir)
+	case event.Pull:
 		runLog.Logf("Pulling images and running docker compose up in %s", remoteDir)
-	} else {
+	default:
 		runLog.Logf("Running docker compose up in %s", remoteDir)
 	}
-	executor := compose.NewExecutor(conn, remoteDir, project.Name, logger)
 	pullOutput := &logSection{runLog: runLog, header: "--- docker compose pull ---"}
 	composeOutput := &logSection{runLog: runLog, header: "--- docker compose up ---"}
 	healthOutput := &logSection{runLog: runLog, header: "--- Health checks ---"}
@@ -278,6 +312,7 @@ func runDeploy(
 		Output:        composeOutput,
 		HealthTimeout: project.HealthTimeout,
 		HealthOutput:  healthOutput,
+		PinnedImages:  pins,
 	})
 	pullOutput.end()
 	composeOutput.end()
@@ -285,6 +320,8 @@ func runDeploy(
 	if result != nil && result.Images != nil {
 		writeImageReport(runLog, result.Images)
 	}
+	recordCtx, cancel := recordContext(ctx)
+	defer cancel()
 	if err != nil {
 		switch {
 		case strings.HasPrefix(err.Error(), "preflight:"):
@@ -312,8 +349,24 @@ func runDeploy(
 		runLog.Println("")
 		runLog.Println("--- Error detail ---")
 		runLog.Println(err.Error())
+		if event.Release == nil && beforeErr == nil {
+			keeper.failed(recordCtx, before)
+		}
 		return err
 	}
+	if event.Release != nil {
+		if err := keeper.update(func(target *state.TargetReleases) { target.Restore(*event.Release, run.ID) }); err != nil {
+			runLog.Logf("FAILED: the release runs, but the rollback could not be recorded: %v", err)
+			return fmt.Errorf("record rollback: %w", err)
+		}
+		return nil
+	}
+	if err := keeper.record(recordCtx, result.Services); err != nil {
+		keeper.warn("could not record the release, a rollback cannot return to this deploy", err)
+		return nil
+	}
+	unlock()
+	keeper.cleanup(ctx, host)
 	return nil
 }
 
@@ -341,6 +394,14 @@ func shortImageID(id string) string {
 	return id
 }
 
+// Returns a short status description for a rollback outcome.
+func rollbackSummary(err error, host string) string {
+	if err == nil {
+		return "Rolled back to this commit"
+	}
+	return "Rollback: " + ConciseSummary(err, host)
+}
+
 // Returns a short status description for a deploy outcome.
 func ConciseSummary(err error, host string) string {
 	if err == nil {
@@ -359,6 +420,8 @@ func ConciseSummary(err error, host string) string {
 		return "Invalid deploy path for " + host
 	case strings.HasPrefix(msg, "dial "):
 		return "SSH connection failed for " + host
+	case strings.HasPrefix(msg, "release images:"):
+		return "Release images unavailable on " + host
 	case strings.HasPrefix(msg, "preflight:"):
 		return "Preflight failed on " + host
 	case strings.HasPrefix(msg, "pull:"):

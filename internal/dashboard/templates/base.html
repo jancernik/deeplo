@@ -23,3 +23,5 @@
 </body>
 </html>
 {{end}}
+
+{{define "badge"}}<span class="badge badge-{{.Class}}"{{with .Tip}} tabindex="0" data-tip="{{.}}"{{end}}>{{.Label}}</span>{{end}}

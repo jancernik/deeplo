@@ -5,12 +5,21 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("static/app.js", import.meta.url), "utf8");
 
+const fakeElement = (dataset = {}) => ({
+  dataset,
+  style: {},
+  setAttribute() {},
+  removeAttribute() {},
+  addEventListener() {},
+  getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, width: 0, height: 0 }),
+});
+
 // Runs app.js with fake timers on a page with one live region.
 const load = (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const listeners = {};
   const documentListeners = {};
-  const region = { dataset: { live: "run", partial: "/?partial=1" }, innerHTML: "" };
+  const region = { dataset: { live: "run", partial: "/?partial=1" }, innerHTML: "", querySelectorAll: () => [] };
   const page = {
     fetches: 0,
     confirms: [],
@@ -20,11 +29,15 @@ const load = (t) => {
   };
   vm.runInNewContext(source, {
     document: {
+      createElement: () => (page.tooltip = fakeElement()),
+      body: { append() {} },
+      documentElement: fakeElement(),
       querySelectorAll: () => [region],
       querySelector: () => null,
       addEventListener: (type, listener) => (documentListeners[type] ??= []).push(listener),
     },
     window: {
+      addEventListener() {},
       confirm: (message) => {
         page.confirms.push(message);
         return page.answer;
@@ -91,4 +104,16 @@ test("a submit button's confirmation replaces the form's", (t) => {
   page.dispatch("submit", event);
   assert.deepEqual(page.confirms, ["Pull the newest images and deploy web to vm-1?"]);
   assert.equal(event.prevented, true);
+});
+
+test("a tap on a badge toggles its tooltip", (t) => {
+  const page = load(t);
+  const badge = fakeElement({ tip: "Automatic deploys are paused." });
+  const tap = { pointerType: "touch", target: { closest: () => badge } };
+  assert.equal(page.tooltip.hidden, true);
+  page.dispatch("pointerup", tap);
+  assert.equal(page.tooltip.hidden, false);
+  assert.equal(page.tooltip.textContent, "Automatic deploys are paused.");
+  page.dispatch("pointerup", tap);
+  assert.equal(page.tooltip.hidden, true);
 });

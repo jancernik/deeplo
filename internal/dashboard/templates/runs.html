@@ -16,7 +16,7 @@
 <td class="wide"><a href="/runs/{{.ID}}"><code>{{.ID}}</code></a></td>
 <td data-label="Project">{{.Project}}</td>
 <td data-label="Host">{{.Host}}</td>
-<td data-label="Status"><span class="badge badge-{{.Status}}">{{.Status}}</span>{{if .Kind}} <span class="muted">{{.Kind}}</span>{{end}}</td>
+<td data-label="Status">{{template "badge" (runBadge .Status)}}{{if .Kind}} <span class="muted">{{.Kind}}</span>{{end}}</td>
 <td data-label="Commit">{{with .CommitSha}}<code title="{{.}}">{{short .}}</code>{{else}}-{{end}}</td>
 <td data-label="Trigger">{{with .Trigger}}{{.}}{{else}}-{{end}}</td>
 <td data-label="When" class="muted">{{ago .RecordedAt}}</td>

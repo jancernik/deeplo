@@ -38,31 +38,59 @@ func NewExecutor(connection ssh.Connection, remoteDir, project string, logger *s
 // Runs `docker compose config` in dir to validate the compose files, then checks
 // that every bind mount from the deploy directory has its source in dir.
 func (executor *Executor) Preflight(ctx context.Context, dir string, composeFiles []string) error {
+	_, err := executor.preflight(ctx, dir, composeFiles)
+	return err
+}
+
+func (executor *Executor) preflight(ctx context.Context, dir string, composeFiles []string) (*composeModel, error) {
 	command := executor.buildCommand(dir, composeFiles, "config", "--format", "json")
 	stdout, stderr, err := executor.connection.Run(ctx, command)
 	if err != nil {
-		return fmt.Errorf("compose config failed:\nstdout: %s\nstderr: %s", stdout, strings.TrimSpace(stderr))
+		return nil, fmt.Errorf("compose config failed:\nstdout: %s\nstderr: %s", stdout, strings.TrimSpace(stderr))
 	}
-	return executor.checkBindMounts(ctx, dir, stdout)
+	model := &composeModel{}
+	if strings.TrimSpace(stdout) != "" {
+		if err := json.Unmarshal([]byte(stdout), model); err != nil {
+			return nil, fmt.Errorf("parse compose config: %w", err)
+		}
+	}
+	return model, executor.checkBindMounts(ctx, dir, model)
+}
+
+// The parts of the resolved compose config that deploys check.
+type composeModel struct {
+	Services map[string]composeService `json:"services"`
+}
+
+type composeService struct {
+	Scale  *int `json:"scale"`
+	Deploy struct {
+		Replicas *int `json:"replicas"`
+	} `json:"deploy"`
+	Provider json.RawMessage `json:"provider"`
+	Volumes  []struct {
+		Type   string `json:"type"`
+		Source string `json:"source"`
+	} `json:"volumes"`
+}
+
+func (service composeService) replicas() int {
+	switch {
+	case service.Scale != nil:
+		return *service.Scale
+	case service.Deploy.Replicas != nil:
+		return *service.Deploy.Replicas
+	default:
+		return 1
+	}
 }
 
 // Fails for bind mounts whose source lies in the deploy directory but is missing from
 // dir. Docker would create the source as a root-owned directory, which the next deploy
 // replaces with the rest of the directory.
-func (executor *Executor) checkBindMounts(ctx context.Context, dir, composeConfig string) error {
-	if strings.TrimSpace(composeConfig) == "" {
+func (executor *Executor) checkBindMounts(ctx context.Context, dir string, model *composeModel) error {
+	if len(model.Services) == 0 {
 		return nil
-	}
-	var model struct {
-		Services map[string]struct {
-			Volumes []struct {
-				Type   string `json:"type"`
-				Source string `json:"source"`
-			} `json:"volumes"`
-		} `json:"services"`
-	}
-	if err := json.Unmarshal([]byte(composeConfig), &model); err != nil {
-		return fmt.Errorf("parse compose config: %w", err)
 	}
 	// Compose reports absolute sources, and a relative deploy_dir is in the SSH user's home.
 	absoluteDir, err := executor.absolute(ctx, dir)
@@ -180,8 +208,28 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 		}
 	}
 
+	composeFiles := options.ComposeFiles
+	if len(options.PinnedImages) > 0 {
+		if err := executor.uploadPins(ctx, stagingDir, options.PinnedImages); err != nil {
+			executor.cleanup(ctx, stagingDir)
+			return nil, fmt.Errorf("upload image pins: %w", err)
+		}
+		composeFiles = append(slices.Clone(composeFiles), pinsFile)
+	}
+
 	executor.logger.Debug("running compose preflight", "dir", stagingDir)
-	if err := executor.Preflight(ctx, stagingDir, options.ComposeFiles); err != nil {
+	model, err := executor.preflight(ctx, stagingDir, composeFiles)
+	if err == nil && len(options.PinnedImages) > 0 {
+		missing, idle := unpinnedServices(model, options.PinnedImages)
+		switch {
+		case len(missing) > 0:
+			err = fmt.Errorf("the release has no image for %s. Its environment may have changed since, such as COMPOSE_PROFILES in .env",
+				strings.Join(missing, ", "))
+		case len(idle) > 0:
+			err = executor.uploadPins(ctx, stagingDir, pinIdleServices(options.PinnedImages, idle))
+		}
+	}
+	if err != nil {
 		executor.cleanup(ctx, stagingDir)
 		return nil, fmt.Errorf("preflight: %w", err)
 	}
@@ -215,7 +263,12 @@ func (executor *Executor) Deploy(ctx context.Context, bundle *Bundle, options De
 		return nil, fmt.Errorf("directory swap failed: %w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}
 	executor.logger.Info("running docker compose up", "dir", executor.remoteDir)
-	upCommand := executor.buildCommand(executor.remoteDir, options.ComposeFiles, "up", "--detach", "--remove-orphans", "--quiet-pull", "--force-recreate", "--build")
+	upArgs := []string{"--detach", "--remove-orphans", "--quiet-pull", "--force-recreate"}
+	if len(options.PinnedImages) == 0 {
+		// A build would replace the pinned images.
+		upArgs = append(upArgs, "--build")
+	}
+	upCommand := executor.buildCommand(executor.remoteDir, composeFiles, "up", upArgs...)
 	stderr, err := executor.runWithOutput(ctx, upCommand, options.Output)
 	if err != nil {
 		// Containers that up did not replace still mount the previous dir, so the next

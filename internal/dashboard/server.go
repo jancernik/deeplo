@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jancernik/deeplo/internal/compose"
 	"github.com/jancernik/deeplo/internal/engine"
 	"github.com/jancernik/deeplo/internal/events"
 	"github.com/jancernik/deeplo/internal/httpstream"
@@ -41,6 +40,7 @@ type Operations interface {
 	FollowRunLog(ctx context.Context, id string, w io.Writer) (*state.Deployment, error)
 	Subscribe(buffer int) *events.Subscription
 	Deploy(ctx context.Context, project, host string, pull bool) ([]engine.QueuedRun, error)
+	Rollback(ctx context.Context, project, host, releaseID string) ([]engine.QueuedRun, error)
 	Containers(ctx context.Context) []service.HostContainers
 	Logs(ctx context.Context, request service.LogsRequest, w io.Writer) error
 }
@@ -74,6 +74,8 @@ var templateFuncs = template.FuncMap{
 		}
 		return target.Latest
 	},
+	"targetBadges": targetBadges,
+	"runBadge":     runBadge,
 }
 
 // Builds the server and parses every template, so a broken one fails startup.
@@ -119,6 +121,7 @@ func (server *Server) routes() http.Handler {
 	private.HandleFunc("GET /runs/{id}/log/stream", server.logStream)
 	private.HandleFunc("GET /events", server.events)
 	private.HandleFunc("POST /deploy", server.deploy)
+	private.HandleFunc("POST /rollback", server.rollback)
 	private.HandleFunc("/", server.notFound)
 	mux.Handle("/", server.requireSession(private))
 
@@ -264,22 +267,6 @@ func cacheFor(maxAge time.Duration, next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(maxAge.Seconds())))
 		next.ServeHTTP(w, r)
 	})
-}
-
-// Returns the badge label and style of a container.
-func containerBadge(container compose.ServiceStatus) struct{ Label, Class string } {
-	label := container.State
-	if strings.EqualFold(container.Health, "unhealthy") {
-		label = "unhealthy"
-	}
-	switch {
-	case container.Problem() != "":
-		return struct{ Label, Class string }{label, "failed"}
-	case strings.EqualFold(container.State, "running"):
-		return struct{ Label, Class string }{label, "success"}
-	default:
-		return struct{ Label, Class string }{label, "skipped"}
-	}
 }
 
 func shortSha(sha string) string {

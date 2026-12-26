@@ -11,6 +11,7 @@ import (
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/mirror"
 	"github.com/jancernik/deeplo/internal/planner"
 	"github.com/jancernik/deeplo/internal/reporter"
 	"github.com/jancernik/deeplo/internal/runner"
@@ -49,6 +50,7 @@ type Dispatcher struct {
 
 type queueKey struct {
 	project, host, sha string
+	release            string // the release of a rollback, which only joins the same rollback
 }
 
 type queuedRun struct {
@@ -117,6 +119,7 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, event planner.RepoEv
 		resultsMutex sync.Mutex
 		results      []runner.Result
 		waitGroup    sync.WaitGroup
+		heldRepo     string
 	)
 
 	for _, target := range targets {
@@ -128,8 +131,22 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, event planner.RepoEv
 			continue
 		}
 
-		key := queueKey{target.Project.Name, target.Host.Name, event.CommitSha}
-		entry, run, joined := dispatcher.enqueue(key, target, event)
+		if !event.Redeploy && dispatcher.held(target) {
+			log.Info("automatic deploys are paused since a rollback, skipping",
+				"project", target.Project.Name, "host", target.Host.Name)
+			heldRepo = target.Repo.URL
+			continue
+		}
+		key := queueKey{project: target.Project.Name, host: target.Host.Name, sha: event.CommitSha}
+		if event.Release != nil {
+			key.release = event.Release.ID
+		}
+		entry, run, joined, err := dispatcher.enqueue(key, target, event)
+		if err != nil {
+			log.Error("not deploying, could not save whether automatic deploys are paused",
+				"project", target.Project.Name, "host", target.Host.Name, "err", err)
+			continue
+		}
 		runs = append(runs, QueuedRun{ID: entry.id, Project: target.Project.Name, Host: target.Host.Name, Joined: joined})
 		if joined {
 			log.Info("deploy already queued, joining it",
@@ -152,6 +169,11 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, event planner.RepoEv
 					log.Info("target no longer in config, skipping deploy",
 						"project", target.Project.Name, "host", target.Host.Name)
 					dispatcher.settle(run, state.StatusSkipped, "target no longer in config")
+					return nil
+				}
+				if reason := dispatcher.supersededBy(run, event); reason != "" {
+					log.Info("skipping deploy", "project", target.Project.Name, "host", target.Host.Name, "reason", reason)
+					dispatcher.settle(run, state.StatusSkipped, reason)
 					return nil
 				}
 				if !event.Redeploy && ShouldSkipDeploy(dispatcher.store, target.Project.Name, target.Host.Name, event.CommitSha) {
@@ -187,6 +209,10 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, event planner.RepoEv
 		}
 	}
 
+	if heldRepo != "" {
+		dispatcher.fetch(ctx, heldRepo, event.CommitSha, log)
+	}
+
 	go func() {
 		waitGroup.Wait()
 		resultsMutex.Lock()
@@ -210,9 +236,25 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, event planner.RepoEv
 	return runs
 }
 
+const fetchTimeout = time.Minute
+
+// Fetches a commit that is not deployed, so the status shows it as the newest one.
+func (dispatcher *Dispatcher) fetch(ctx context.Context, repoURL, sha string, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	repo, err := mirror.Open(ctx, repoURL, dispatcher.env.DataPath, dispatcher.sshEnv, dispatcher.logger)
+	if err == nil {
+		err = repo.EnsureCommit(ctx, sha)
+	}
+	if err != nil {
+		log.Warn("could not fetch a commit that is not deployed", "err", err)
+	}
+}
+
 // Returns the queued run for key that covers event, or records a new pending
-// run. The record is written under the mutex so a joined ID always exists.
-func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget, event planner.RepoEvent) (*queuedRun, *state.Deployment, bool) {
+// run. The record is written under the mutex so a joined ID always exists. Fails when
+// the pause that the run starts or ends cannot be saved.
+func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget, event planner.RepoEvent) (*queuedRun, *state.Deployment, bool, error) {
 	dispatcher.mutex.Lock()
 	defer dispatcher.mutex.Unlock()
 
@@ -220,7 +262,10 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 		(existing.pull || !event.Pull) &&
 		!deployConfigChanged(existing.target.Project, target.Project) &&
 		!hostConfigChanged(existing.target.Host, target.Host) {
-		return existing, nil, true
+		if err := dispatcher.updateHold(target, event, existing.id, time.Now().UTC()); err != nil {
+			return nil, nil, false, err
+		}
+		return existing, nil, true, nil
 	}
 
 	run := &state.Deployment{
@@ -234,6 +279,12 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 		Status:        state.StatusPending,
 		QueuedAt:      time.Now().UTC(),
 	}
+	if event.Release != nil {
+		run.ReleaseID = event.Release.ID
+	}
+	if err := dispatcher.updateHold(target, event, run.ID, run.QueuedAt); err != nil {
+		return nil, nil, false, err
+	}
 	if err := dispatcher.store.SaveDeployment(run); err != nil {
 		dispatcher.logger.Warn("failed to save queued deployment", "id", run.ID, "err", err)
 	}
@@ -241,7 +292,61 @@ func (dispatcher *Dispatcher) enqueue(key queueKey, target planner.DeployTarget,
 
 	entry := &queuedRun{id: run.ID, redeploy: event.Redeploy, pull: event.Pull, target: target}
 	dispatcher.queued[key] = entry
-	return entry, run, false
+	return entry, run, false, nil
+}
+
+// Pauses the automatic deploys of the target when event is a rollback, and resumes
+// them when it is a manual deploy or a settings change.
+func (dispatcher *Dispatcher) updateHold(target planner.DeployTarget, event planner.RepoEvent, runID string, since time.Time) error {
+	request := &state.Hold{RunID: runID, Since: since}
+	var hold, resumed *state.Hold
+	switch {
+	case event.Release != nil:
+		hold = request
+	case event.Redeploy && dispatcher.held(target):
+		resumed = request
+	default:
+		return nil
+	}
+	return dispatcher.store.UpdateReleases(target.Project.Name, target.Host.Name, func(releases *state.TargetReleases) {
+		releases.Hold, releases.Resumed = hold, resumed
+	})
+}
+
+// Reports whether automatic deploys of target are paused. State that cannot be read
+// counts as paused.
+func (dispatcher *Dispatcher) held(target planner.DeployTarget) bool {
+	releases, err := dispatcher.store.GetReleases(target.Project.Name, target.Host.Name)
+	if err != nil {
+		dispatcher.logger.Error("could not read whether automatic deploys are paused", "err", err)
+		return true
+	}
+	return releases.Hold != nil
+}
+
+// Returns why a run that is about to start must not, or "". Queued runs of a target
+// can start in any order, so one from before a rollback, or from before the deploy
+// that ended its pause, must not undo it.
+func (dispatcher *Dispatcher) supersededBy(run *state.Deployment, event planner.RepoEvent) string {
+	releases, err := dispatcher.store.GetReleases(run.Project, run.Host)
+	if err != nil {
+		return "could not read whether automatic deploys are paused: " + err.Error()
+	}
+	hold, resumed := releases.Hold, releases.Resumed
+	outdatedBy := func(request *state.Hold) bool {
+		return request != nil && request.RunID != run.ID && !run.QueuedAt.After(request.Since)
+	}
+	switch {
+	case event.Release != nil && (hold == nil || hold.RunID != run.ID):
+		return "superseded by a later deploy or rollback"
+	case hold != nil && !event.Redeploy:
+		return "automatic deploys are paused since a rollback"
+	case outdatedBy(hold):
+		return "superseded by a later rollback"
+	case outdatedBy(resumed):
+		return "superseded by the deploy that followed a rollback"
+	}
+	return ""
 }
 
 // Forgets entry once its run starts or is abandoned, so later requests queue anew.

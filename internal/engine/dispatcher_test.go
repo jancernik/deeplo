@@ -344,7 +344,7 @@ func TestDispatch_ChangedSettingsDoNotJoin(t *testing.T) {
 			tc.change(newConfig)
 			fixture.config.Store(newConfig)
 			var changed []engine.QueuedRun
-			engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, fixture.store,
+			engine.ReconcileProjectChanges(context.Background(), oldConfig, newConfig, fixture.store, noMirror,
 				func(ctx context.Context, event planner.RepoEvent) { changed = fixture.dispatcher.Dispatch(ctx, event) },
 				quietLogger())
 			redeploy := onlyRun(t, changed)

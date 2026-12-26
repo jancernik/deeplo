@@ -5,6 +5,72 @@
   const timers = new Map();
   const inFlight = new Map();
 
+  // One tooltip on the body, because tables clip what overflows them.
+  const tooltip = document.createElement("div");
+  tooltip.id = "tooltip";
+  tooltip.className = "tooltip";
+  tooltip.role = "tooltip";
+  tooltip.hidden = true;
+  document.body.append(tooltip);
+  let tipped = null;
+
+  const placeTip = () => {
+    if (!tipped) return;
+    const gap = 4;
+    const edge = 8;
+    const badge = tipped.getBoundingClientRect();
+    const tip = tooltip.getBoundingClientRect();
+    const left = badge.left + (badge.width - tip.width) / 2;
+    const above = badge.top - tip.height - gap;
+    tooltip.style.left = `${Math.max(edge, Math.min(left, document.documentElement.clientWidth - tip.width - edge))}px`;
+    tooltip.style.top = `${above >= edge ? above : badge.bottom + gap}px`;
+  };
+  const showTip = (badge) => {
+    tipped?.removeAttribute("aria-describedby");
+    tipped = badge;
+    tooltip.hidden = !badge;
+    if (!badge) return;
+    tooltip.textContent = badge.dataset.tip;
+    badge.setAttribute("aria-describedby", tooltip.id);
+    // Measures from the left edge, where the text gets its full width.
+    tooltip.style.left = "0";
+    placeTip();
+  };
+  const tipTarget = (event) => event.target.closest?.("[data-tip]") ?? null;
+
+  // Moves an open tooltip to the matching badge of the updated region.
+  const keepTip = (region, update) => {
+    const index = [...region.querySelectorAll("[data-tip]")].indexOf(tipped);
+    const text = tipped?.dataset.tip;
+    update();
+    if (index < 0) return;
+    const badge = region.querySelectorAll("[data-tip]")[index];
+    showTip(badge?.dataset.tip === text ? badge : null);
+  };
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "mouse") showTip(tipTarget(event));
+  });
+  document.documentElement.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "mouse") showTip(null);
+  });
+  document.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "mouse") return;
+    const badge = tipTarget(event);
+    showTip(badge === tipped ? null : badge);
+  });
+  document.addEventListener("focusin", (event) => {
+    if (event.target.matches(":focus-visible")) showTip(tipTarget(event));
+  });
+  document.addEventListener("focusout", (event) => {
+    if (event.target === tipped) showTip(null);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") showTip(null);
+  });
+  document.addEventListener("scroll", placeTip, { capture: true, passive: true });
+  window.addEventListener("resize", placeTip);
+
   // Aborts the previous refresh so a stale response never lands last.
   const refresh = async (region) => {
     inFlight.get(region)?.abort();
@@ -14,7 +80,8 @@
     if (response.status === 401) {
       location.reload();
     } else if (response.ok) {
-      region.innerHTML = await response.text();
+      const html = await response.text();
+      keepTip(region, () => { region.innerHTML = html; });
     }
   };
 

@@ -111,6 +111,9 @@ func ReconcileRemovals(
 			if _, err := store.DeleteLatestDeployment(teardownTarget.ProjectName, teardownTarget.Host.Name); err != nil {
 				log.Warn("could not clear deployment state", "err", err)
 			}
+			if err := store.DeleteReleases(teardownTarget.ProjectName, teardownTarget.Host.Name); err != nil {
+				log.Warn("could not clear releases", "err", err)
+			}
 		}
 		wg.Add(1)
 		job := runner.Job{
@@ -127,6 +130,9 @@ func ReconcileRemovals(
 				// project here, under the same compose project name.
 				if via, ok := current.TargetDeployingInto(teardownTarget.ProjectName, teardownTarget.Host, teardownTarget.RemoteDir); ok {
 					log.Info("directory still deployed through another host entry, skipping removal", "dir", teardownTarget.RemoteDir, "via", via)
+					if teardownTarget.RemoveState {
+						moveReleases(store, teardownTarget.ProjectName, teardownTarget.Host.Name, via, log)
+					}
 					clearState()
 					return nil
 				}
@@ -190,7 +196,7 @@ func recordTeardown(
 	runLog.Println("")
 	runLog.Logf("Removing %s", target.RemoteDir)
 
-	teardownErr := teardown(ctx, env, target, dialer, logger)
+	teardownErr := teardown(ctx, env, store, target, dialer, logger)
 
 	now := time.Now().UTC()
 	run.CompletedAt = &now
@@ -210,9 +216,11 @@ func recordTeardown(
 
 // Connects to the host, stops the compose project, and removes its directory with
 // the staging and previous dirs of its deploys. A successful down always removes them.
+// The releases go too, unless the project only moves to another directory.
 func teardown(
 	ctx context.Context,
 	env *bootstrap.Config,
+	store *state.FileStore,
 	target TeardownTarget,
 	dialer ssh.Dialer,
 	logger *slog.Logger,
@@ -238,6 +246,9 @@ func teardown(
 
 	if err := executor.RemoveDirs(ctx); err != nil {
 		return fmt.Errorf("remove project dirs: %w", err)
+	}
+	if target.RemoveState {
+		removeReleases(ctx, executor, store, target.ProjectName, target.Host, logger)
 	}
 
 	return nil
@@ -297,15 +308,11 @@ func ReconcileAdditions(
 	for repoName, repoTargets := range targetsByRepo {
 		repoConfig := repoTargets[0].Repo
 
-		sha, ok := getMirrorHead(repoConfig.URL, repoConfig.Branch)
-		if !ok || sha == "" {
-			repoState, err := store.GetRepoState(repoName, repoConfig.Branch)
-			if err != nil || repoState == nil || repoState.LastDeployedSha == "" {
-				logger.Debug("no known commit for repo, skipping new target deploys",
-					"repo", repoName, "branch", repoConfig.Branch)
-				continue
-			}
-			sha = repoState.LastDeployedSha
+		sha := knownHead(store, getMirrorHead, repoConfig)
+		if sha == "" {
+			logger.Debug("no known commit for repo, skipping new target deploys",
+				"repo", repoName, "branch", repoConfig.Branch)
+			continue
 		}
 
 		logger.Debug("dispatching deploy for newly added targets",
@@ -319,6 +326,19 @@ func ReconcileAdditions(
 			ForcedTargets: repoTargets,
 		})
 	}
+}
+
+// Returns the newest known commit of repo's branch, or "". The mirror also has commits
+// that no push event reported, such as the one of a manual deploy.
+func knownHead(store *state.FileStore, getMirrorHead func(repoURL, branch string) (string, bool), repo config.RepoConfig) string {
+	if sha, ok := getMirrorHead(repo.URL, repo.Branch); ok && sha != "" {
+		return sha
+	}
+	repoState, err := store.GetRepoState(repo.Name, repo.Branch)
+	if err != nil || repoState == nil {
+		return ""
+	}
+	return repoState.LastDeployedSha
 }
 
 func deployConfigChanged(oldProject, newProject config.Project) bool {
@@ -342,6 +362,7 @@ func ReconcileProjectChanges(
 	ctx context.Context,
 	oldConfig, newConfig *config.Config,
 	store *state.FileStore,
+	getMirrorHead func(repoURL, branch string) (string, bool),
 	onDeploy func(context.Context, planner.RepoEvent),
 	logger *slog.Logger,
 ) {
@@ -402,20 +423,20 @@ func ReconcileProjectChanges(
 
 	for repoName, repoTargets := range targetsByRepo {
 		repoConfig := repoTargets[0].Repo
-		repoState, err := store.GetRepoState(repoName, repoConfig.Branch)
-		if err != nil || repoState == nil || repoState.LastDeployedSha == "" {
+		sha := knownHead(store, getMirrorHead, repoConfig)
+		if sha == "" {
 			logger.Warn("no known commit for repo, skipping changed-config redeploy",
 				"repo", repoName, "branch", repoConfig.Branch)
 			continue
 		}
 		logger.Info("dispatching redeploy for projects with changed config",
-			"repo", repoName, "branch", repoConfig.Branch, "sha", utils.ShortSha(repoState.LastDeployedSha),
+			"repo", repoName, "branch", repoConfig.Branch, "sha", utils.ShortSha(sha),
 			"targets", len(repoTargets))
 		onDeploy(ctx, planner.RepoEvent{
 			Source:        planner.TriggerReconcileProjectChange,
 			RepoName:      repoName,
 			Branch:        repoConfig.Branch,
-			CommitSha:     repoState.LastDeployedSha,
+			CommitSha:     sha,
 			ForcedTargets: repoTargets,
 			Redeploy:      true,
 		})

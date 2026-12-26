@@ -151,3 +151,40 @@ func targetUntouchedSinceLastDeploy(
 	}
 	return true
 }
+
+// Queues again each rollback that the daemon stopped before it finished. Its target
+// would otherwise stay paused without running the release.
+func ResumeRollbacks(
+	ctx context.Context,
+	deployConfig *config.Config,
+	store *state.FileStore,
+	onDeploy func(context.Context, planner.RepoEvent),
+	logger *slog.Logger,
+) {
+	for _, target := range planner.AllTargets(deployConfig) {
+		log := logger.With("project", target.Project.Name, "host", target.Host.Name)
+		releases, err := store.GetReleases(target.Project.Name, target.Host.Name)
+		if err != nil {
+			log.Error("could not read whether a rollback was interrupted", "err", err)
+			continue
+		}
+		if releases.Hold == nil {
+			continue
+		}
+		run, err := store.GetDeployment(releases.Hold.RunID)
+		if err != nil || run == nil || !run.Interrupted() {
+			continue
+		}
+		release := releases.Find(run.ReleaseID)
+		if release == nil {
+			log.Warn("the release of an interrupted rollback is gone, automatic deploys stay paused", "release", run.ReleaseID)
+			continue
+		}
+		if err := CheckReleaseSettings(release, target.Project); err != nil {
+			log.Warn("could not resume an interrupted rollback, automatic deploys stay paused", "err", err)
+			continue
+		}
+		log.Info("resuming an interrupted rollback", "release", release.ID)
+		onDeploy(ctx, RollbackEvent(target, release))
+	}
+}

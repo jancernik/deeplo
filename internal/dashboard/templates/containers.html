@@ -12,7 +12,7 @@
 {{else}}{{$project := .Project}}{{range .Services}}<tr>
 <td data-label="Project">{{$project}}</td>
 <td data-label="Service"><a href="/logs?project={{$project}}&amp;host={{$host}}&amp;service={{.Service}}">{{.Service}}</a></td>
-<td data-label="State">{{with containerBadge .}}<span class="badge badge-{{.Class}}">{{.Label}}</span>{{end}}</td>
+<td data-label="State">{{template "badge" (containerBadge .)}}</td>
 <td class="wide" data-label="Status">{{.Status}}</td>
 <td class="wide" data-label="Image">{{with .Image}}<code>{{.}}</code>{{else}}-{{end}}</td>
 </tr>

@@ -18,6 +18,10 @@ type Config struct {
 	Hosts    []Host       `yaml:"hosts"`
 	Repos    []RepoConfig `yaml:"repos"`
 	Projects []Project    `yaml:"projects"`
+
+	// Paths of the settings that the file sets to zero, which ApplyDefaults cannot tell
+	// from ones it leaves out.
+	zeros map[string]bool
 }
 
 type RepoConfig struct {
@@ -85,6 +89,7 @@ type Project struct {
 	ExtraFiles    []string      `yaml:"extra_files"`
 	PersistFiles  []string      `yaml:"persist_files"`
 	HealthTimeout time.Duration `yaml:"health_timeout"`
+	KeepReleases  int           `yaml:"keep_releases"`
 }
 
 // Returns deploy_subdir, or the project name when it is unset.

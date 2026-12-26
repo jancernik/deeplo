@@ -32,7 +32,8 @@ func newDeploysStateCmd() *cobra.Command {
 		Long: `Show the deploy status of each configured project and host.
 
 A target is out-of-date when its branch has commits touching its watched
-paths that are not deployed yet.`,
+paths that are not deployed yet. A rolled-back target stays on its release
+until the next manual deploy.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resp, err := daemonClient().Status(cmd.Context())
 			if err != nil {
@@ -105,7 +106,16 @@ func printStatusTable(cmd *cobra.Command, status *api.StatusResponse) error {
 		}
 		fmt.Fprintln(writer, strings.Join(append(columns, when), "\t")) //nolint:errcheck
 	}
-	return writer.Flush()
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	for _, target := range status.Targets {
+		if target.Held {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Automatic deploys of %s to %s are paused since a rollback. Run 'deeplo deploy %s --host %s' to resume them.\n", //nolint:errcheck
+				target.Project, target.Host, target.Project, target.Host)
+		}
+	}
+	return nil
 }
 
 func runDeploysContainers(cmd *cobra.Command) error {
