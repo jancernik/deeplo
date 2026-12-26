@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -83,8 +84,15 @@ func TestPushWebhook(t *testing.T) {
 
 	push := func(before, after string) receivedPush {
 		t.Helper()
-		body := `{"repo":"` + bare + `","updates":"` + before + ` ` + after + ` refs/heads/main\n"}`
-		response, err := http.Post(forgeServer.URL+"/hook", "application/json", strings.NewReader(body))
+		read, err := readPushes(t.Context(), bare, before+" "+after+" refs/heads/main\n"+after+" "+zeroSHA+" refs/heads/deleted\n")
+		if err != nil || len(read) != 1 {
+			t.Fatalf("pushes = %+v (%v), want one without the deleted branch", read, err)
+		}
+		body, err := json.Marshal(hookRequest{Repo: bare, Pushes: read})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.Post(forgeServer.URL+"/hook", "application/json", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}

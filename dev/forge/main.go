@@ -2,8 +2,8 @@
 // sample repos, sends a GitHub push webhook for every push, and records the
 // calls deeplo makes to a fake GitHub API.
 //
-// The repos' post-receive hooks run "forge hook", which hands the pushed refs to
-// the server.
+// The repos' post-receive hooks run "forge hook", which reads the pushed changes and
+// hands them to the server. The server runs no commands on what it receives.
 package main
 
 import (
@@ -48,8 +48,8 @@ func main() {
 }
 
 type hookRequest struct {
-	Repo    string `json:"repo"`
-	Updates string `json:"updates"` // the post-receive input: "<old> <new> <ref>" per line
+	Repo   string        `json:"repo"`
+	Pushes []pushPayload `json:"pushes"`
 }
 
 // Runs in the repo directory as the post-receive hook.
@@ -62,7 +62,11 @@ func runHook() error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(hookRequest{Repo: repo, Updates: string(updates)})
+	pushes, err := readPushes(context.Background(), repo, string(updates))
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(hookRequest{Repo: repo, Pushes: pushes})
 	if err != nil {
 		return err
 	}
@@ -73,6 +77,24 @@ func runHook() error {
 	defer response.Body.Close() //nolint:errcheck
 	_, err = io.Copy(os.Stdout, response.Body)
 	return err
+}
+
+// Returns a push for each "<old> <new> <ref>" line of the post-receive input, without
+// deleted branches.
+func readPushes(ctx context.Context, repo, updates string) ([]pushPayload, error) {
+	var pushes []pushPayload
+	for _, line := range strings.Split(strings.TrimSpace(updates), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] == zeroSHA {
+			continue
+		}
+		commit, err := changedFiles(ctx, repo, fields[0], fields[1])
+		if err != nil {
+			return nil, err
+		}
+		pushes = append(pushes, pushPayload{Before: fields[0], After: fields[1], Ref: fields[2], Commits: []pushCommit{commit}})
+	}
+	return pushes, nil
 }
 
 type event struct {
@@ -177,13 +199,10 @@ func (forge *server) handleHook(writer http.ResponseWriter, request *http.Reques
 		http.Error(writer, err.Error(), http.StatusBadRequest)
 		return
 	}
-	for _, line := range strings.Split(strings.TrimSpace(hook.Updates), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[1] == zeroSHA {
-			continue
-		}
-		result := forge.sendWebhook(request.Context(), hook.Repo, fullName, fields[0], fields[1], fields[2])
-		forge.record("push", "%s %s %s: %s", fullName, fields[2], fields[1][:7], result)
+	for _, push := range hook.Pushes {
+		push.Repository.FullName = fullName
+		result := forge.sendWebhook(request.Context(), push)
+		forge.record("push", "%s %s %.7s: %s", fullName, push.Ref, push.After, result)
 		fmt.Fprintf(writer, "webhook: %s\n", result) //nolint:errcheck
 	}
 }
@@ -206,17 +225,11 @@ type pushCommit struct {
 }
 
 // Sends a push webhook signed like GitHub's and returns the outcome for the event log.
-func (forge *server) sendWebhook(ctx context.Context, repo, fullName, before, after, ref string) string {
+func (forge *server) sendWebhook(ctx context.Context, push pushPayload) string {
 	if forge.webhookURL == "" {
 		return "no webhook URL"
 	}
-	commit, err := changedFiles(ctx, repo, before, after)
-	if err != nil {
-		return "diff failed: " + err.Error()
-	}
-	payload := pushPayload{Ref: ref, Before: before, After: after, Commits: []pushCommit{commit}}
-	payload.Repository.FullName = fullName
-	body, err := json.Marshal(payload)
+	body, err := json.Marshal(push)
 	if err != nil {
 		return err.Error()
 	}
@@ -229,7 +242,7 @@ func (forge *server) sendWebhook(ctx context.Context, repo, fullName, before, af
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", "push")
-	request.Header.Set("X-GitHub-Delivery", fmt.Sprintf("%s-%d", after[:12], time.Now().UnixNano()))
+	request.Header.Set("X-GitHub-Delivery", fmt.Sprintf("%.12s-%d", push.After, time.Now().UnixNano()))
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := forge.client.Do(request)
 	if err != nil {
@@ -269,9 +282,8 @@ func changedFiles(ctx context.Context, repo, before, after string) (pushCommit, 
 	return commit, nil
 }
 
-// The repos belong to the git user, so ownership checks are skipped.
 func git(ctx context.Context, repo string, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "git", append([]string{"-c", "safe.directory=*", "-C", repo}, args...)...)
+	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
 	output, err := command.Output()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
