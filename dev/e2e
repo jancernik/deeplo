@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Smoke test of the main deploy flows. Resets the dev environment, starts it in a mode
+# and checks each flow end to end through dev/dev. The environment stays up afterwards.
+#
+# Results are read like a user or GitHub sees them: what the app serves, the commit
+# statuses deeplo reports to the fake GitHub API, and the CLI's deploy history.
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE
+
+dev="$(cd "$(dirname "$0")" && pwd)/dev"
+state="$(dirname "$dev")/.state"
+mode=dev
+checks=0
+
+if [[ $# -gt 0 ]]; then
+	[[ "$1" == --mode && "${2:-}" =~ ^(dev|image|native)$ && $# -eq 2 ]] || {
+		echo "Usage: dev/e2e [--mode dev|image|native]" >&2
+		exit 1
+	}
+	mode="$2"
+fi
+
+step() { printf '\n%s\n' "$*"; }
+
+fail() {
+	printf '  FAIL  %s\n\nInspect with dev/dev status, dev/dev logs and dev/dev cli deploys history.\n' "$*" >&2
+	exit 1
+}
+
+# Runs a dev/dev command and shows its output only when it fails.
+step_run() {
+	local output
+	output="$("$dev" "$@" 2>&1)" || fail "dev/dev $*: $output"
+}
+
+# Retries a check every second until it succeeds or the timeout passes.
+wait_for() {
+	local timeout="$1" description="$2" started=$SECONDS
+	shift 2
+	while ((SECONDS - started < timeout)); do
+		if "$@" >/dev/null 2>&1; then
+			checks=$((checks + 1))
+			printf '  ok  %s (%ds)\n' "$description" $((SECONDS - started))
+			return
+		fi
+		sleep 1
+	done
+	fail "$description (waited ${timeout}s)"
+}
+
+head_commit() { GIT_CONFIG_GLOBAL=/dev/null git -C "$state/apps" rev-parse HEAD; }
+
+# Succeeds when the newest status deeplo reported for the project on the host at the
+# apps HEAD has the state.
+reported() {
+	local statuses
+	statuses="$(curl -fs "http://127.0.0.1:$((port_base + 80))/api/v3/repos/acme/apps/commits/$(head_commit)/statuses")" || return 1
+	awk -v RS='}' -v context="\"context\":\"deeplo/$2/$1\"" -v state="\"state\":\"$3\"" \
+		'index($0, context) { found = index($0, state) > 0; exit } END { exit !found }' <<<"$statuses"
+}
+
+# Succeeds when the newest run of the project on the host has the trigger.
+triggered() {
+	"$dev" cli deploys history --project "$1" --host "$2" --limit 1 |
+		awk -v trigger="$3" 'NR == 2 { for (i = 1; i <= NF; i++) if ($i == trigger) found = 1 } END { exit !found }'
+}
+
+deployed_by_webhook() { reported "$1" "$2" success && triggered "$1" "$2" webhook; }
+
+serves() { [[ "$(curl -fs "http://127.0.0.1:$((port_base + 100 + $1))")" == "web $2" ]]; }
+
+serves_nothing() { ! curl -fs "http://127.0.0.1:$((port_base + 100 + $1))"; }
+
+removed() { triggered web "vm-$1" removal && serves_nothing "$1"; }
+
+# Edits the config with a sed script, and fails when the script changed nothing.
+edit_config() {
+	local before
+	before="$(cat "$state/config.yml")"
+	sed -i "$1" "$state/config.yml"
+	[[ "$(cat "$state/config.yml")" != "$before" ]] || fail "The config edit $1 matched nothing."
+}
+
+non_root_daemon() { [[ "$(docker exec deeplo-dev-orchestrator id -u)" != 0 ]]; }
+
+admin_cli() { docker exec -u admin deeplo-dev-orchestrator deeplo deploys history; }
+
+started=$SECONDS
+
+# Checked before the reset, so a failure leaves the current environment in place.
+[[ "$mode" != image || "$(id -u)" == 1000 ]] || fail "Image mode needs uid 1000."
+
+# Read before the reset, which removes the saved port base.
+port_base="${DEEPLO_DEV_PORT_BASE:-$(sed -n 's/^port_base=//p' "$state/settings" 2>/dev/null || true)}"
+export DEEPLO_DEV_PORT_BASE="${port_base:-18400}"
+
+step "Start in $mode mode"
+step_run reset
+step_run up --mode "$mode" --config file --vms 2
+# shellcheck source=/dev/null
+source "$state/settings"
+wait_for 240 "web is deployed on vm-1" reported web vm-1 success
+wait_for 60 "web is deployed on vm-2" reported web vm-2 success
+wait_for 60 "api is deployed on vm-1" reported api vm-1 success
+wait_for 60 "worker is deployed on vm-2" reported worker vm-2 success
+case "$mode" in
+image) wait_for 10 "the image runs the daemon as a non-root user" non_root_daemon ;;
+native) wait_for 10 "a non-root user in the admin group can use the CLI" admin_cli ;;
+esac
+
+step "Push"
+step_run push web
+wait_for 30 "web deploys on vm-1 by webhook" deployed_by_webhook web vm-1
+wait_for 30 "web deploys on vm-2 by webhook" deployed_by_webhook web vm-2
+wait_for 10 "vm-2 serves the new version" serves 2 2
+
+step "Failures"
+step_run break web
+wait_for 60 "a missing image fails the deploy" reported web vm-1 failure
+step_run fix web
+wait_for 60 "fixing it deploys again" reported web vm-1 success
+step_run unhealthy web
+wait_for 60 "an unhealthy container fails the deploy" reported web vm-1 failure
+step_run fix web
+wait_for 60 "fixing it deploys again" reported web vm-1 success
+
+step "Config"
+edit_config 's/^    targets: \[vm-2\]$/    targets: [vm-1, vm-2]/'
+wait_for 60 "a new target in the config gets a deploy" reported worker vm-1 success
+
+step "Host keys"
+step_run rotate-hostkey vm-1
+step_run push web
+wait_for 60 "a changed host key is refused" reported web vm-1 failure
+wait_for 60 "other hosts still deploy" reported web vm-2 success
+step_run trust vm-1
+step_run cli deploy web --host vm-1
+wait_for 60 "trusting the new key recovers" reported web vm-1 success
+
+step "Teardown"
+edit_config '/- name: web$/,/targets:/ s/targets: \[vm-1, vm-2\]$/targets: [vm-1]/'
+wait_for 60 "removing a target from the config removes its stack" removed 2
+
+printf '\nPassed %d checks in %ds (%s mode).\n' "$checks" $((SECONDS - started)) "$mode"

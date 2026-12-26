@@ -1,0 +1,163 @@
+---
+title: Dev environment
+icon: FlaskConical
+description: Run deeplo from a checkout against local hosts, end to end.
+---
+
+`dev/dev` starts a complete deeplo setup in local containers: the daemon built from your checkout, a git forge, and deploy hosts with OpenSSH and Docker Engine. Use it to see a change working like a real install. Run the tests first: `make check` and `make test-integration`.
+
+## Requirements
+
+Linux with Docker Engine, Compose v2 and cgroup v2, plus Go, make, git, curl, ssh and ssh-keygen. Run the commands from the repo root.
+
+## Start
+
+```bash
+dev/dev up     # or: make dev
+dev/dev open   # dashboard URL and token, repo and config paths
+```
+
+The first `up` also builds the images, so it takes longer.
+
+| Container      | Role                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------ |
+| `orchestrator` | The deeplo daemon                                                                    |
+| `forge`        | Git server for the repos. Sends GitHub push webhooks and serves a fake GitHub API    |
+| `vm-1`, `vm-2` | Deploy hosts: Debian, systemd, OpenSSH and Docker Engine, user `deploy`, `/srv/apps` |
+
+| Port              | Service                                        |
+| ----------------- | ---------------------------------------------- |
+| `127.0.0.1:18471` | Dashboard                                      |
+| `127.0.0.1:18470` | Webhooks and `/health`                         |
+| `127.0.0.1:18480` | Forge page: webhooks sent and GitHub API calls |
+| `127.0.0.1:18422` | Forge SSH, used by the clones in `dev/.state`  |
+| `127.0.0.1:1850N` | The `web` app on `vm-N`                        |
+
+Set `DEEPLO_DEV_PORT_BASE` on `up` to move the ports, `18400` by default. Later commands use the saved value.
+
+A machine runs one environment at a time. If it belongs to another checkout, `up`, `down`, `reload`, `reset` and `e2e` fail and name that checkout.
+
+## Modes
+
+| Mode            | deeplo runs as                                                                                                                                                              | Use it for                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `dev` (default) | The binary built from the checkout, as a plain process                                                                                                                      | Everyday changes                                |
+| `image`         | The image built from the repo `Dockerfile`, like the [Docker image](../guides/docker-image.mdx) guide                                                                       | The image and the Docker install                |
+| `native`        | Installed by `scripts/install.sh` and run by systemd. A non-root `admin` user runs the installer and the CLI, like the [native install](../guides/native-install.mdx) guide | The install script, the service and permissions |
+
+Switch with `dev/dev up --mode image`. The hosts, repos and config stay. Image mode needs uid 1000, like the Docker image guide.
+
+## Work on a change
+
+```bash
+dev/dev reload        # rebuild deeplo from the checkout and restart it
+dev/dev watch         # reload on every saved file
+dev/dev logs          # follow the daemon's logs, or: dev/dev logs vm-1
+dev/dev cli deploys history
+dev/dev shell vm-1    # a shell on a host, or: orchestrator, forge
+```
+
+Image mode rebuilds the image on `reload`. Native mode runs the installer again.
+
+## Deploy
+
+The sample apps `web`, `api` and `worker` live in the repo `acme/apps` on the forge, cloned at `dev/.state/apps`. Commit and `git push` there, or bump an app:
+
+```bash
+dev/dev push web
+```
+
+The push sends a webhook, and the deploy starts within a second. The daemon also polls the repo every 60 seconds.
+
+## Change the setup
+
+Like on a server, the config decides what gets deployed where. The file is `dev/.state/config.yml`, and it reloads on save. With `dev/dev up --config repo`, it lives in `acme/deeplo-config` on the forge instead, cloned at `dev/.state/deeplo-config`. Commit and push to apply it.
+
+To add a host, start it, then add it to `hosts:` and to the `targets` of a project:
+
+```bash
+dev/dev up --vms 3
+```
+
+```yaml
+hosts:
+  - name: vm-3
+    address: vm-3
+    deploy_dir: /srv/apps
+```
+
+New hosts already trust the deploy key. To add an app, create a directory with a `compose.yml` in the apps clone, push it, and add a project:
+
+```yaml
+projects:
+  - name: cache
+    repo: apps
+    repo_subdir: cache
+    targets: [vm-3]
+```
+
+## Scenarios
+
+| Command                       | Effect                                                  |
+| ----------------------------- | ------------------------------------------------------- |
+| `dev/dev break web`           | Pushes an image tag that does not exist                 |
+| `dev/dev unhealthy web`       | Pushes a healthcheck that always fails                  |
+| `dev/dev slow web 20`         | Pushes a 20 second start                                |
+| `dev/dev fix web`             | Pushes the defaults again                               |
+| `dev/dev offline vm-2`        | Freezes the host, so SSH to it times out                |
+| `dev/dev online vm-2`         | Resumes it                                              |
+| `dev/dev rotate-hostkey vm-1` | Gives the host a new SSH host key, which deeplo refuses |
+| `dev/dev trust vm-1`          | Makes deeplo accept the new key                         |
+
+`break` and `fix` also work on `worker`.
+
+## Smoke test
+
+```bash
+dev/dev e2e                  # or: make e2e
+dev/dev e2e --mode native
+```
+
+It resets the environment, starts it in the mode and checks:
+
+- the first deploy of every project
+- a push deployed by webhook and served by the app
+- failed deploys for a missing image and an unhealthy container, and the recovery
+- a host added to a project in the config, and one removed
+- a changed host key refused, other hosts unaffected, and the recovery
+- a non-root daemon, in image mode
+- the CLI for a non-root admin, in native mode
+
+It reads the results from the app, from the statuses deeplo reports to the fake GitHub API, and from `deeplo deploys history`. The environment stays up afterwards.
+
+## Images
+
+| Image                     | Built from                                             |
+| ------------------------- | ------------------------------------------------------ |
+| `deeplo-dev-machine`      | `debian:trixie` with systemd and OpenSSH               |
+| `deeplo-dev-target`       | The machine, plus Docker Engine from Docker's apt repo |
+| `deeplo-dev-native`       | The machine, plus git and the `admin` user             |
+| `deeplo-dev-forge`        | `debian:trixie-slim` with OpenSSH and git              |
+| `deeplo-dev-orchestrator` | `debian:trixie-slim` with git and the SSH client       |
+| `deeplo-dev-deeplo`       | The repo `Dockerfile`                                  |
+
+The sample apps use `busybox`. The files are in `dev/`.
+
+## Isolation
+
+Besides `dev/.state`, the environment creates only Docker containers, volumes, a network and images of the `deeplo-dev` project, and build caches. The base images, `debian`, `golang` and `alpine`, stay as images or in the build cache until you remove them. It does not touch the host's systemd, `/etc`, `~/.ssh` or git config, and git and ssh run without your agent. Ports bind to `127.0.0.1`.
+
+The hosts run privileged, which Docker in Docker needs. Units that would change the host kernel or devices are masked. At boot, systemd may raise `fs.file-max` and `fs.nr_open` to their maximum, as it does on most Linux hosts. The native orchestrator gets `SYS_ADMIN` and no AppArmor profile, which systemd needs.
+
+```bash
+dev/dev down            # stop, keep the state
+dev/dev reset           # remove the containers, volumes and state
+dev/dev reset --hard    # also remove the built images
+```
+
+## Limits
+
+- Linux only. Docker Desktop is untested.
+- The hosts share the host kernel. Kernel and distro differences are not covered.
+- `deeplo authorize` is not covered. The hosts get the deploy key directly.
+- Tested on amd64 only.

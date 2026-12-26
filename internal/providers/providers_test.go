@@ -4,10 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jancernik/deeplo/internal/bootstrap"
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/reporter"
 	"github.com/jancernik/deeplo/internal/webhook"
 )
 
@@ -121,5 +125,61 @@ func TestWarnAmbiguousReporting_SilentForSingleHostProjects(t *testing.T) {
 
 	if len(handler.warnings) != 0 {
 		t.Errorf("expected no warnings for single-host projects, got %v", handler.warnings)
+	}
+}
+
+func TestWarnUnreportedRepos(t *testing.T) {
+	const enterpriseAPI = "https://ghe.example.com/api/v3"
+	cases := []struct {
+		name      string
+		tokenFile string
+		apiURL    string
+		repoURLs  []string
+		wantWarn  bool
+	}{
+		{name: "no repo on the host", tokenFile: "/run/token", apiURL: enterpriseAPI, repoURLs: []string{"git@github.com:acme/app.git", "git@gitlab.com:acme/api.git"}, wantWarn: true},
+		{name: "no repo on github.com by default", tokenFile: "/run/token", repoURLs: []string{"git@gitlab.com:acme/api.git"}, wantWarn: true},
+		{name: "one repo on the host", tokenFile: "/run/token", apiURL: enterpriseAPI, repoURLs: []string{"git@gitlab.com:acme/api.git", "git@ghe.example.com:acme/app.git"}},
+		{name: "reporting disabled", apiURL: enterpriseAPI, repoURLs: []string{"git@github.com:acme/app.git"}},
+		{name: "no repos", tokenFile: "/run/token"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			handler := &recordingHandler{}
+			deployConfig := &config.Config{}
+			for _, repoURL := range testCase.repoURLs {
+				deployConfig.Repos = append(deployConfig.Repos, config.RepoConfig{URL: repoURL})
+			}
+			env := &bootstrap.Config{GitHubTokenFile: testCase.tokenFile, GitHubAPIURL: testCase.apiURL}
+
+			WarnUnreportedRepos(env, deployConfig, slog.New(handler))
+
+			if got := len(handler.warnings) == 1; got != testCase.wantWarn {
+				t.Errorf("warnings = %v, want a warning: %v", handler.warnings, testCase.wantWarn)
+			}
+		})
+	}
+}
+
+func TestBuildReporter_UsesAPIURLFromEnv(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id": 42}`)) //nolint:errcheck
+	}))
+	defer server.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"DEEPLO_GITHUB_TOKEN_FILE": tokenFile, "DEEPLO_GITHUB_API_URL": server.URL}
+	env := bootstrap.LoadEnvFrom(func(key string) string { return values[key] })
+
+	built, err := BuildReporter(env, slog.New(&recordingHandler{}))
+	if err != nil {
+		t.Fatalf("BuildReporter: %v", err)
+	}
+	info := reporter.DeployInfo{RepoURL: "git@127.0.0.1:acme/app.git", CommitSHA: "abc", ProjectName: "app", HostName: "vm-1"}
+	if id := built.DeployStarted(context.Background(), info, ""); id != "42" {
+		t.Errorf("deployment ID = %q, want the one from the configured API", id)
 	}
 }

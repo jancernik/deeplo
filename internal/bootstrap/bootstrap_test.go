@@ -52,7 +52,7 @@ func clearBootstrapEnv(t *testing.T) {
 		"DEEPLO_LOG_RETENTION_DAYS",
 		"DEEPLO_LOG_LEVEL", "DEEPLO_LOG_FORMAT",
 		"DEEPLO_GITHUB_WEBHOOK_SECRET_FILE", "DEEPLO_GITHUB_TOKEN_FILE",
-		"DEEPLO_GITHUB_ENVIRONMENT", "DEEPLO_GITHUB_ENVIRONMENT_HOST",
+		"DEEPLO_GITHUB_ENVIRONMENT", "DEEPLO_GITHUB_ENVIRONMENT_HOST", "DEEPLO_GITHUB_API_URL",
 	} {
 		old, hadOld := os.LookupEnv(k)
 		t.Cleanup(func() {
@@ -656,6 +656,42 @@ func TestValidate_UnixSocket_ValidPath(t *testing.T) {
 	}
 	if errs := bc.Validate(); len(errs) != 0 {
 		t.Errorf("valid socket path should have no errors; got: %v", errs)
+	}
+}
+
+func TestValidate_GitHubAPIURL(t *testing.T) {
+	cases := []struct {
+		url     string
+		wantErr bool
+	}{
+		{url: "", wantErr: false},
+		{url: "https://ghe.example.com/api/v3", wantErr: false},
+		{url: "http://forge:8480", wantErr: false},
+		{url: "ghe.example.com/api/v3", wantErr: true},
+		{url: "ftp://ghe.example.com", wantErr: true},
+		{url: "https://", wantErr: true},
+		{url: "https://ghe example.com", wantErr: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.url, func(t *testing.T) {
+			bc := &bootstrap.Config{
+				Source:            bootstrap.SourceLocal,
+				DataPath:          "/var/lib/deeplo",
+				SSHPrivateKeyFile: "/run/secrets/deploy_key",
+				SSHPort:           22,
+				SSHHostKeyPolicy:  "accept-new",
+				GitHubAPIURL:      testCase.url,
+			}
+			found := false
+			for _, e := range bc.Validate() {
+				if e.Field == "DEEPLO_GITHUB_API_URL" {
+					found = true
+				}
+			}
+			if found != testCase.wantErr {
+				t.Errorf("DEEPLO_GITHUB_API_URL=%q: error = %v, want %v", testCase.url, found, testCase.wantErr)
+			}
+		})
 	}
 }
 

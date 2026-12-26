@@ -147,6 +147,7 @@ func (app *App) Run(ctx context.Context) error {
 		return fmt.Errorf("build reporter: %w", err)
 	}
 	providers.WarnAmbiguousReporting(app.env, configResult.Config, app.logger)
+	providers.WarnUnreportedRepos(app.env, configResult.Config, app.logger)
 	var dashboardToken string
 	if app.env.Dashboard {
 		if dashboardToken, err = dashboard.ReadToken(app.env.DashboardTokenFile); err != nil {

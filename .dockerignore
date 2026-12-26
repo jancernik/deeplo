@@ -10,6 +10,7 @@ coverage.out
 website
 examples
 scripts
+dev
 .github
 .config
 

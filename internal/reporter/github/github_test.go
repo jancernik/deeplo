@@ -20,6 +20,7 @@ func TestParseOwnerRepo(t *testing.T) {
 	cases := []struct {
 		name      string
 		url       string
+		host      string // github.com when empty
 		wantOwner string
 		wantRepo  string
 		wantErr   bool
@@ -70,11 +71,57 @@ func TestParseOwnerRepo(t *testing.T) {
 			url:     "",
 			wantErr: true,
 		},
+		{
+			name:      "enterprise host",
+			url:       "git@ghe.example.com:owner/myrepo.git",
+			host:      "ghe.example.com",
+			wantOwner: "owner",
+			wantRepo:  "myrepo",
+		},
+		{
+			name:      "ssh URL with a port",
+			url:       "ssh://git@ghe.example.com:2222/owner/myrepo.git",
+			host:      "ghe.example.com",
+			wantOwner: "owner",
+			wantRepo:  "myrepo",
+		},
+		{
+			name:      "numeric owner",
+			url:       "git@github.com:1234/myrepo.git",
+			wantOwner: "1234",
+			wantRepo:  "myrepo",
+		},
+		{
+			name:    "github.com URL with an enterprise host",
+			url:     "git@github.com:owner/myrepo.git",
+			host:    "ghe.example.com",
+			wantErr: true,
+		},
+		{name: "host ending in github.com", url: "git@notgithub.com:owner/myrepo.git", wantErr: true},
+		{name: "host ending in the enterprise host", url: "git@myghe.example.com:owner/myrepo.git", host: "ghe.example.com", wantErr: true},
+		{name: "github.com as a path segment", url: "https://gitlab.com/github.com/owner/myrepo.git", wantErr: true},
+		{name: "ssh URL with GitHub's port 22", url: "ssh://git@github.com:22/owner/myrepo.git", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "ssh over https", url: "ssh://git@ssh.github.com:443/owner/myrepo.git", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "host in another case", url: "https://GitHub.com/owner/myrepo", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "https with credentials and port", url: "https://user:token@ghe.example.com:8443/owner/myrepo.git", host: "ghe.example.com", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "owner only", url: "https://github.com/owner", wantErr: true},
+		{name: "local path", url: "/srv/git/owner/myrepo.git", wantErr: true},
+		{name: "www host", url: "https://www.github.com/owner/myrepo", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "www host with an enterprise host", url: "https://www.github.com/owner/myrepo", host: "ghe.example.com", wantErr: true},
+		{name: "ssh over https in another case", url: "ssh://git@SSH.GitHub.com:443/owner/myrepo.git", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "ssh over https with an enterprise host", url: "git@ssh.github.com:owner/myrepo.git", host: "ghe.example.com", wantErr: true},
+		{name: "invalid port", url: "ssh://git@github.com:owner/myrepo.git", wantErr: true},
+		{name: "trailing slash after .git", url: "https://github.com/owner/myrepo.git/", wantOwner: "owner", wantRepo: "myrepo"},
+		{name: "empty repo segment", url: "https://github.com/owner//myrepo", wantErr: true},
 	}
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			owner, repo, err := ParseOwnerRepo(testCase.url)
+			host := testCase.host
+			if host == "" {
+				host = "github.com"
+			}
+			owner, repo, err := ParseOwnerRepo(testCase.url, host)
 			if (err != nil) != testCase.wantErr {
 				t.Fatalf("ParseOwnerRepo(%q) error = %v, wantErr %v", testCase.url, err, testCase.wantErr)
 			}
@@ -88,6 +135,50 @@ func TestParseOwnerRepo(t *testing.T) {
 				t.Errorf("repo: got %q, want %q", repo, testCase.wantRepo)
 			}
 		})
+	}
+}
+
+// Repos on other hosts are expected and logged at debug, unparsable GitHub URLs warn.
+func TestReporter_LogsContextErrorsByCause(t *testing.T) {
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	githubReporter := newReporter("tok", "", "github.com", "", false, nil, logger)
+	for _, repoURL := range []string{"git@gitlab.com:owner/repo.git", "https://github.com/owner"} {
+		githubReporter.DeployStarted(context.Background(), reporter.DeployInfo{RepoURL: repoURL, CommitSHA: "abc", ProjectName: "app"}, "")
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "level=DEBUG") || !strings.Contains(lines[1], "level=WARN") {
+		t.Errorf("logs = %q, want a debug line for gitlab.com and a warning for the bad GitHub URL", lines)
+	}
+}
+
+func TestGitHost(t *testing.T) {
+	cases := map[string]string{
+		"":                               "github.com",
+		"https://api.github.com":         "github.com",
+		"https://ghe.example.com/api/v3": "ghe.example.com",
+		"http://forge:8480":              "forge",
+		"https://api.acme.ghe.com":       "acme.ghe.com",
+	}
+	for apiBase, want := range cases {
+		if got := gitHost(apiBase); got != want {
+			t.Errorf("gitHost(%q) = %q, want %q", apiBase, got, want)
+		}
+	}
+}
+
+func TestNew_APIURL_SetsHosts(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created, err := New(Config{TokenFile: tokenFile, APIURL: "https://ghe.example.com/api/v3/"}, slog.Default())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	githubReporter := created.(*Reporter)
+	if githubReporter.apiBase != "https://ghe.example.com/api/v3" || githubReporter.gitHost != "ghe.example.com" {
+		t.Errorf("apiBase = %q, gitHost = %q", githubReporter.apiBase, githubReporter.gitHost)
 	}
 }
 
@@ -208,7 +299,7 @@ func readBody(t *testing.T, r *http.Request) map[string]any {
 // newTestReporter creates a Reporter wired to a test HTTP server URL.
 func newTestReporter(t *testing.T, serverURL string) *Reporter {
 	t.Helper()
-	return newReporter("test-token", serverURL, "", false, nil, slog.Default())
+	return newReporter("test-token", serverURL, "github.com", "", false, nil, slog.Default())
 }
 
 // testDeployInfo returns a DeployInfo pointing at a GitHub repo for testing.
@@ -542,7 +633,7 @@ func TestReporter_EnvironmentNaming(t *testing.T) {
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			r := newReporter("tok", defaultAPIBase, testCase.environmentBase, testCase.environmentHost, nil, slog.Default())
+			r := newReporter("tok", defaultAPIBase, "github.com", testCase.environmentBase, testCase.environmentHost, nil, slog.Default())
 			info := testDeployInfo("https://github.com/owner/repo.git", "sha", testCase.project, testCase.host)
 			dc, err := r.deployContext(info)
 			if err != nil {

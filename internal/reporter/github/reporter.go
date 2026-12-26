@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -24,11 +26,13 @@ type Config struct {
 	TokenFile       string
 	Environment     string
 	EnvironmentHost bool
+	APIURL          string // defaults to the public API
 }
 
 type Reporter struct {
 	token           string
 	apiBase         string
+	gitHost         string
 	environmentBase string
 	environmentHost bool
 	client          *http.Client
@@ -47,10 +51,11 @@ func New(config Config, logger *slog.Logger) (reporter.Reporter, error) {
 	if token == "" {
 		return nil, fmt.Errorf("github token file %q is empty", config.TokenFile)
 	}
-	return newReporter(token, defaultAPIBase, config.Environment, config.EnvironmentHost, nil, logger), nil
+	apiBase := strings.TrimSuffix(config.APIURL, "/")
+	return newReporter(token, apiBase, gitHost(apiBase), config.Environment, config.EnvironmentHost, nil, logger), nil
 }
 
-func newReporter(token, apiBase, environmentBase string, environmentHost bool, client *http.Client, logger *slog.Logger) *Reporter {
+func newReporter(token, apiBase, gitHost, environmentBase string, environmentHost bool, client *http.Client, logger *slog.Logger) *Reporter {
 	if apiBase == "" {
 		apiBase = defaultAPIBase
 	}
@@ -60,6 +65,7 @@ func newReporter(token, apiBase, environmentBase string, environmentHost bool, c
 	return &Reporter{
 		token:           token,
 		apiBase:         apiBase,
+		gitHost:         gitHost,
 		environmentBase: environmentBase,
 		environmentHost: environmentHost,
 		client:          client,
@@ -78,7 +84,7 @@ func (githubReporter *Reporter) DeployStarted(ctx context.Context, info reporter
 
 	deploymentContext, err := githubReporter.deployContext(info)
 	if err != nil {
-		githubReporter.logger.Warn("cannot build deploy context, skipping", "url", info.RepoURL, "err", err)
+		githubReporter.logContextError(info, err)
 		return ""
 	}
 
@@ -118,7 +124,7 @@ func (githubReporter *Reporter) DeployFailed(ctx context.Context, info reporter.
 func (githubReporter *Reporter) reportFinish(ctx context.Context, info reporter.DeployInfo, token string, success bool, summary, logURL string) error {
 	deploymentContext, err := githubReporter.deployContext(info)
 	if err != nil {
-		githubReporter.logger.Warn("cannot build deploy context, skipping", "url", info.RepoURL, "err", err)
+		githubReporter.logContextError(info, err)
 		return nil
 	}
 
@@ -161,24 +167,65 @@ func (githubReporter *Reporter) reportFinish(ctx context.Context, info reporter.
 	return firstErr
 }
 
-func ParseOwnerRepo(repoURL string) (owner, repo string, err error) {
-	normalizedURL := strings.TrimSuffix(strings.TrimSpace(repoURL), ".git")
-
-	if _, after, ok := strings.Cut(normalizedURL, "github.com:"); ok {
-		parts := strings.SplitN(after, "/", 3)
-		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
-			return parts[0], parts[1], nil
-		}
+// Returns the host of the repos an API serves: the API host without an "api." prefix,
+// so api.github.com serves github.com.
+func gitHost(apiBase string) string {
+	parsed, err := url.Parse(apiBase)
+	if err != nil || apiBase == "" {
+		return "github.com"
 	}
+	return strings.TrimPrefix(parsed.Hostname(), "api.")
+}
 
-	if _, after, ok := strings.Cut(normalizedURL, "github.com/"); ok {
-		parts := strings.SplitN(after, "/", 3)
-		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
-			return parts[0], parts[1], nil
-		}
+// Returned by ParseOwnerRepo for a URL on another host.
+var errOtherHost = errors.New("repo is not on the GitHub host")
+
+// Reports whether repoURL is on the host the API at apiURL serves. An empty apiURL is the
+// public API.
+func ServesRepo(apiURL, repoURL string) bool {
+	_, _, err := ParseOwnerRepo(repoURL, gitHost(apiURL))
+	return !errors.Is(err, errOtherHost)
+}
+
+// Reports whether urlHost is host. github.com also has a www host and an SSH over HTTPS host.
+func sameHost(urlHost, host string) bool {
+	urlHost = strings.ToLower(urlHost)
+	if host == "github.com" && (urlHost == "www.github.com" || urlHost == "ssh.github.com") {
+		return true
 	}
+	return urlHost == strings.ToLower(host)
+}
 
-	return "", "", fmt.Errorf("cannot parse GitHub owner/repo from URL %q", repoURL)
+// Parses owner and repo from a repo URL on host. URLs on other hosts return errOtherHost.
+func ParseOwnerRepo(repoURL, host string) (owner, repo string, err error) {
+	urlHost, repoPath, ok := splitRepoURL(strings.TrimSpace(repoURL))
+	if !ok || !sameHost(urlHost, host) {
+		return "", "", fmt.Errorf("%w %s: %q", errOtherHost, host, repoURL)
+	}
+	parts := strings.SplitN(strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git"), "/", 3)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("cannot parse GitHub owner/repo from URL %q", repoURL)
+	}
+	return parts[0], parts[1], nil
+}
+
+// Splits scheme://[user@]host[:port]/path and [user@]host:path git URLs.
+func splitRepoURL(repoURL string) (host, repoPath string, ok bool) {
+	if strings.Contains(repoURL, "://") {
+		parsed, err := url.Parse(repoURL)
+		if err != nil {
+			return "", "", false
+		}
+		return parsed.Hostname(), parsed.Path, parsed.Hostname() != ""
+	}
+	authority, repoPath, found := strings.Cut(repoURL, ":")
+	if !found || strings.Contains(authority, "/") {
+		return "", "", false
+	}
+	if _, afterUser, hasUser := strings.Cut(authority, "@"); hasUser {
+		authority = afterUser
+	}
+	return authority, repoPath, authority != ""
 }
 
 type deployContext struct {
@@ -189,8 +236,17 @@ type deployContext struct {
 	commitContext string
 }
 
+// Logs repos on other hosts at debug, since a config can mix hosts. Other errors warn.
+func (githubReporter *Reporter) logContextError(info reporter.DeployInfo, err error) {
+	if errors.Is(err, errOtherHost) {
+		githubReporter.logger.Debug("not reporting, repo is on another host", "url", info.RepoURL, "github_host", githubReporter.gitHost)
+		return
+	}
+	githubReporter.logger.Warn("cannot build deploy context, skipping", "url", info.RepoURL, "err", err)
+}
+
 func (githubReporter *Reporter) deployContext(info reporter.DeployInfo) (deployContext, error) {
-	owner, repo, err := ParseOwnerRepo(info.RepoURL)
+	owner, repo, err := ParseOwnerRepo(info.RepoURL, githubReporter.gitHost)
 	if err != nil {
 		return deployContext{}, err
 	}

@@ -1,0 +1,18 @@
+# Runs deeplo under systemd, installed by dev/dev with scripts/install.sh.
+services:
+  orchestrator:
+    image: deeplo-dev-native
+    container_name: deeplo-dev-orchestrator
+    hostname: orchestrator
+    cgroup: private
+    # Enough for systemd to remount its cgroup tree. The container is not privileged.
+    cap_add: [SYS_ADMIN]
+    security_opt: [apparmor=unconfined]
+    tmpfs: [/run, /run/lock, /tmp]
+    volumes:
+      # Writable for deeplo config edit, which edits /state/config.yml.
+      - ./.state:/state
+      - ../scripts:/opt/deeplo-dev/scripts:ro
+    ports:
+      - "127.0.0.1:${DEV_HTTP_PORT}:8470"
+      - "127.0.0.1:${DEV_DASHBOARD_PORT}:8471"
