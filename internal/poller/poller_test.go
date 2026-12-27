@@ -23,6 +23,8 @@ type fakeRepo struct {
 }
 
 func (f *fakeRepo) HasCommit(_ context.Context, sha string) bool { return f.objects[sha] }
+func (f *fakeRepo) LocalHead(string) (string, error)             { return "", nil }
+
 func (f *fakeRepo) EnsureCommit(_ context.Context, sha string) error {
 	if f.ensureErr != nil {
 		return f.ensureErr

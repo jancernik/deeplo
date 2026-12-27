@@ -2,6 +2,7 @@ package mirror_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -494,5 +495,25 @@ func TestEnsureCommit_FetchesWhenMissing(t *testing.T) {
 	}
 	if !repo.HasCommit(context.Background(), sha2) {
 		t.Error("commit still missing after EnsureCommit")
+	}
+}
+
+func TestEnsureCommit_TellsAMissingCommitFromAFailedFetch(t *testing.T) {
+	requireGit(t)
+	bare, _, _ := setupRepo(t)
+	repo, err := mirror.Open(context.Background(), bare, t.TempDir(), nil, slog.Default())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	missing := strings.Repeat("a", 40)
+
+	if err := repo.EnsureCommit(context.Background(), missing); !errors.Is(err, mirror.ErrCommitNotFound) {
+		t.Errorf("missing commit: err = %v", err)
+	}
+	if err := os.RemoveAll(bare); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EnsureCommit(context.Background(), missing); err == nil || errors.Is(err, mirror.ErrCommitNotFound) {
+		t.Errorf("unreachable remote: err = %v", err)
 	}
 }
