@@ -1221,3 +1221,17 @@ func TestValidate_Dashboard(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadEnv_UpdateCheckIsOnUnlessDisabled(t *testing.T) {
+	for value, want := range map[string]bool{"": true, "true": true, "false": false} {
+		env := bootstrap.LoadEnvFrom(func(key string) string {
+			if key == "DEEPLO_UPDATE_CHECK" {
+				return value
+			}
+			return ""
+		})
+		if env.UpdateCheck != want {
+			t.Errorf("%q: got %v, want %v", value, env.UpdateCheck, want)
+		}
+	}
+}

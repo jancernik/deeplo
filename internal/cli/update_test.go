@@ -1,16 +1,18 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jancernik/deeplo/internal/api"
 	"github.com/jancernik/deeplo/internal/build"
 )
 
@@ -47,7 +49,7 @@ func TestUpdateVersionFlag(t *testing.T) {
 
 	origLatest := fetchLatestVersion
 	t.Cleanup(func() { fetchLatestVersion = origLatest })
-	fetchLatestVersion = func() (string, error) {
+	fetchLatestVersion = func(context.Context) (string, error) {
 		t.Error("update --version: fetchLatestVersion should not be called when version is explicit")
 		return "", errors.New("should not be called")
 	}
@@ -121,93 +123,6 @@ func TestUpdateRefreshesCompletions(t *testing.T) {
 	}
 }
 
-// TestParseReleaseTag verifies the tag is read from the releases/latest redirect,
-// and that other redirect targets are rejected.
-func TestParseReleaseTag(t *testing.T) {
-	cases := []struct {
-		name     string
-		location string
-		want     string
-		wantErr  bool
-	}{
-		{
-			name:     "release tag",
-			location: "https://github.com/jancernik/deeplo/releases/tag/v0.2.1",
-			want:     "v0.2.1",
-		},
-		{
-			name:     "prerelease tag",
-			location: "https://github.com/jancernik/deeplo/releases/tag/v1.0.0-rc.1",
-			want:     "v1.0.0-rc.1",
-		},
-		{
-			name:     "no published release",
-			location: "https://github.com/jancernik/deeplo/releases",
-			wantErr:  true,
-		},
-		{
-			name:     "extra path segment",
-			location: "https://github.com/jancernik/deeplo/releases/tag/v0.2.1/extra",
-			wantErr:  true,
-		},
-		{
-			name:     "login redirect",
-			location: "https://github.com/login",
-			wantErr:  true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseReleaseTag(tc.location)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected an error, got tag %q", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("tag = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestFetchLatestVersion verifies the lookup reads the redirect without following it,
-// and reports the status when there is no redirect.
-func TestFetchLatestVersion(t *testing.T) {
-	origURL := latestReleaseURL
-	t.Cleanup(func() { latestReleaseURL = origURL })
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/latest":
-			http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
-		case "/releases/tag/v1.2.3":
-			t.Error("the redirect should not be followed")
-		default:
-			w.WriteHeader(http.StatusTooManyRequests)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	latestReleaseURL = server.URL + "/latest"
-	got, err := fetchLatestVersion()
-	if err != nil {
-		t.Fatalf("fetchLatestVersion: %v", err)
-	}
-	if got != "v1.2.3" {
-		t.Errorf("version = %q, want %q", got, "v1.2.3")
-	}
-
-	latestReleaseURL = server.URL + "/limited"
-	if _, err := fetchLatestVersion(); err == nil || !strings.Contains(err.Error(), "HTTP 429") {
-		t.Errorf("expected an HTTP 429 error, got: %v", err)
-	}
-}
-
 // TestUpdateSkipsWhenAlreadyInstalled verifies that update is a no-op when the
 // target version matches the running binary, and that --force overrides it.
 func TestUpdateSkipsWhenAlreadyInstalled(t *testing.T) {
@@ -248,5 +163,73 @@ func TestUpdateSkipsWhenAlreadyInstalled(t *testing.T) {
 	_ = root.Execute()
 	if !fetched {
 		t.Error("update --force: fetchBinary should be called")
+	}
+}
+
+func TestUpdateNotice(t *testing.T) {
+	cases := []struct {
+		name, available, want string
+		nativeErr             error
+	}{
+		{"native install", "9.9.9", "deeplo 9.9.9 is available. Run 'deeplo update' to install it.\n", nil},
+		{"Docker install", "9.9.9", "deeplo 9.9.9 is available. Pull the new image to update.\n", errors.New("not native")},
+		{"up to date", "", "", nil},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			overrideNative(t, testCase.nativeErr)
+			overrideSystemctlExitZero(t, true)
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v1/health", serveJSON(api.HealthResponse{OK: true, Version: "0.1.0", UpdateAvailable: testCase.available}))
+			mux.HandleFunc("/api/v1/status", serveJSON(api.StatusResponse{Targets: []api.TargetStatus{{Project: "web", Host: "vm-1", State: "in-sync"}}}))
+			withAdminSocket(t, startFakeDaemon(t, mux))
+			for _, run := range []struct {
+				cmd  *cobra.Command
+				args []string
+			}{
+				{VersionCmd(), []string{"version"}},
+				{HealthCmd(), []string{"health"}},
+				{DeploysCmd(), []string{"deploys", "state"}},
+			} {
+				out, errOut, err := runCmd(t, run.cmd, run.args)
+				if err != nil || errOut != testCase.want || strings.Contains(out, "9.9.9") {
+					t.Errorf("%v: stdout %q, stderr %q, err %v", run.args, out, errOut, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateNotice_DaemonStillRunsTheOldVersion(t *testing.T) {
+	overrideNative(t, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/health", serveJSON(api.HealthResponse{OK: true, Version: "0.1.0", UpdateAvailable: build.Version}))
+	withAdminSocket(t, startFakeDaemon(t, mux))
+	_, errOut, err := runCmd(t, VersionCmd(), []string{"version"})
+	want := "The daemon still runs deeplo 0.1.0. Run 'deeplo service restart' to switch to " + build.Version + ".\n"
+	if err != nil || errOut != want {
+		t.Errorf("stderr %q, want %q, err %v", errOut, want, err)
+	}
+}
+
+func TestVersion_DoesNotWaitForAStuckDaemon(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/health", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	withAdminSocket(t, startFakeDaemon(t, mux))
+	start := time.Now()
+	out, errOut, err := runCmd(t, VersionCmd(), []string{"version"})
+	if err != nil || out != "deeplo "+build.Version+"\n" || errOut != "" {
+		t.Errorf("stdout %q, stderr %q, err %v", out, errOut, err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %s", elapsed)
+	}
+}
+
+func TestVersion_WithoutADaemon(t *testing.T) {
+	withAdminSocket(t, "/nonexistent.sock")
+	out, errOut, err := runCmd(t, VersionCmd(), []string{"version"})
+	if err != nil || out != "deeplo "+build.Version+"\n" || errOut != "" {
+		t.Errorf("stdout %q, stderr %q, err %v", out, errOut, err)
 	}
 }

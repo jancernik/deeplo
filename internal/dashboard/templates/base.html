@@ -20,7 +20,8 @@
 {{end}}<main>
 {{template "content" .}}
 </main>
-</body>
+{{if and .SignedIn .Update}}<footer><a href="{{releaseURL .Update}}">deeplo {{.Update}} is available</a></footer>
+{{end}}</body>
 </html>
 {{end}}
 

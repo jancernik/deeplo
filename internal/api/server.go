@@ -43,8 +43,10 @@ type Config struct {
 	AdminGroup string
 	StartedAt  time.Time
 	Version    string
-	Operations Operations
-	Logger     *slog.Logger
+	// Returns a version newer than Version, or "". Optional.
+	UpdateAvailable func() string
+	Operations      Operations
+	Logger          *slog.Logger
 }
 
 type Server struct {
