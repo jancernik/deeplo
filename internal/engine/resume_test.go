@@ -37,6 +37,7 @@ type stubDiffer struct {
 	diffErr       error
 	ensureErr     error
 	ensureCalls   int
+	head          string
 }
 
 func (stub *stubDiffer) HasCommit(context.Context, string) bool {
@@ -50,6 +51,10 @@ func (stub *stubDiffer) EnsureCommit(context.Context, string) error {
 	}
 	stub.fetched = true
 	return nil
+}
+
+func (stub *stubDiffer) LocalHead(string) (string, error) {
+	return stub.head, nil
 }
 
 func (stub *stubDiffer) IsAncestor(context.Context, string, string) bool {
@@ -376,6 +381,134 @@ func TestResume_SkipsRepoWithNoKnownCommit(t *testing.T) {
 
 	if dispatched != 0 {
 		t.Errorf("expected no dispatch for a repo with no known commit, got %d", dispatched)
+	}
+}
+
+// A webhook records a pushed commit before its deploy fetches it. When the daemon stops
+// in between, resume deploys the pushed commit, or the branch's new head after a force push.
+// The recorded commit stays the same, so a second resume must leave the targets alone.
+func TestResume_RealGit_PushedCommitMissingFromMirror(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	cases := []struct {
+		name       string
+		forcePush  bool
+		remoteGone bool
+	}{
+		{name: "fetched"},
+		{name: "dropped by a force push", forcePush: true},
+		{name: "remote unreachable", remoteGone: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			base := t.TempDir()
+			remote, work, dataPath := filepath.Join(base, "remote.git"), filepath.Join(base, "work"), filepath.Join(base, "data")
+			git := func(args ...string) string {
+				t.Helper()
+				args = append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", work}, args...)
+				out, err := exec.Command("git", args...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			push := func(content string) string {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(work, "app", "compose.yml"), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git("add", "-A")
+				git("commit", "-qm", content)
+				git("push", "-q", "--force", remote, "HEAD:main")
+				return git("rev-parse", "HEAD")
+			}
+			if err := os.MkdirAll(filepath.Join(work, "app"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git("init", "-q")
+			git("init", "-q", "--bare", remote)
+
+			deployed := push("v1")
+			if _, err := mirror.Open(ctx, remote, dataPath, nil, slog.Default()); err != nil {
+				t.Fatal(err)
+			}
+			pushed := push("v2")
+			want := pushed
+			if testCase.forcePush {
+				git("reset", "-q", "--hard", deployed)
+				want = push("v3")
+				git("--git-dir", remote, "reflog", "expire", "--expire=now", "--all")
+				git("--git-dir", remote, "gc", "-q", "--prune=now")
+			}
+			if testCase.remoteGone {
+				if err := os.RemoveAll(remote); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			deployConfig := resumeTestConfig()
+			deployConfig.Repos[0].URL = remote
+			store := makeTestStore(t)
+			seedRepoState(t, store, "myrepo", "main", pushed)
+			seedSuccess(t, store, "app", "h1", deployed)
+			seedSuccess(t, store, "app", "h2", deployed)
+			resolve := func(repoURL, branch string) (engine.MirrorRepo, string, bool) {
+				repo, err := mirror.Find(repoURL, dataPath, nil, slog.Default())
+				if err != nil || repo == nil {
+					t.Fatalf("find mirror: %v, %v", repo, err)
+				}
+				head, err := repo.LocalHead(branch)
+				return repo, head, err == nil
+			}
+
+			resume := func() []planner.RepoEvent {
+				var events []planner.RepoEvent
+				engine.ResumeIncompleteDeploys(ctx, deployConfig, store, resolve,
+					func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) }, slog.Default())
+				return events
+			}
+
+			if events := resume(); len(events) != 1 || events[0].CommitSha != want || len(events[0].ForcedTargets) != 2 {
+				t.Errorf("events = %+v, want both targets resumed at %s", events, want)
+			}
+			seedSuccess(t, store, "app", "h1", want)
+			seedSuccess(t, store, "app", "h2", want)
+			if events := resume(); len(events) != 0 {
+				t.Errorf("second resume: events = %+v, want none", events)
+			}
+		})
+	}
+}
+
+// A force push can leave the recorded commit on another branch, where the fetch finds it.
+func TestResume_RecordedCommitIsOnlyOnAnotherBranch(t *testing.T) {
+	store := makeTestStore(t)
+	seedRepoState(t, store, "myrepo", "main", "oldsha")
+	differ := &stubDiffer{commitMissing: true, head: "headsha"}
+
+	var events []planner.RepoEvent
+	engine.ResumeIncompleteDeploys(context.Background(), resumeTestConfig(), store, resolver("headsha", differ),
+		func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) }, slog.Default())
+
+	if len(events) != 1 || events[0].CommitSha != "headsha" || differ.ensureCalls != 1 {
+		t.Errorf("events = %+v with %d fetches, want one at headsha after a fetch", events, differ.ensureCalls)
+	}
+}
+
+// The mirror can already have the recorded commit and be ahead of it.
+func TestResume_MirrorAheadOfRecordedCommit(t *testing.T) {
+	store := makeTestStore(t)
+	seedRepoState(t, store, "myrepo", "main", "oldsha")
+	differ := &stubDiffer{}
+
+	var events []planner.RepoEvent
+	engine.ResumeIncompleteDeploys(context.Background(), resumeTestConfig(), store, resolver("headsha", differ),
+		func(_ context.Context, ev planner.RepoEvent) { events = append(events, ev) }, slog.Default())
+
+	if len(events) != 1 || events[0].CommitSha != "headsha" || differ.ensureCalls != 0 {
+		t.Errorf("events = %+v with %d fetches, want one at headsha without a fetch", events, differ.ensureCalls)
 	}
 }
 

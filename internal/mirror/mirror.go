@@ -4,6 +4,7 @@ package mirror
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -168,7 +169,11 @@ func (repo *Repo) HasCommit(ctx context.Context, sha string) bool {
 	return cmd.Run() == nil
 }
 
-// Guarantees that the sha is present in the local mirror.
+// Means the remote was fetched and does not have the commit.
+var ErrCommitNotFound = errors.New("commit not found after fetch")
+
+// Guarantees that the sha is present in the local mirror. Returns ErrCommitNotFound when
+// the remote does not have it.
 func (repo *Repo) EnsureCommit(ctx context.Context, sha string) error {
 	if repo.HasCommit(ctx, sha) {
 		return nil
@@ -183,7 +188,7 @@ func (repo *Repo) EnsureCommit(ctx context.Context, sha string) error {
 	if err != nil {
 		return fmt.Errorf("git fetch %s: %w", repo.url, err)
 	}
-	return fmt.Errorf("commit %s not found in %s after fetch", sha, repo.url)
+	return fmt.Errorf("%w: %s in %s", ErrCommitNotFound, sha, repo.url)
 }
 
 // Returns the paths of all files under path at the given commit.

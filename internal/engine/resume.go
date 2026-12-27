@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/jancernik/deeplo/internal/config"
+	"github.com/jancernik/deeplo/internal/mirror"
 	"github.com/jancernik/deeplo/internal/planner"
 	"github.com/jancernik/deeplo/internal/state"
 	"github.com/jancernik/deeplo/internal/utils"
@@ -20,6 +22,7 @@ type MirrorDiffer interface {
 type MirrorRepo interface {
 	MirrorDiffer
 	EnsureCommit(ctx context.Context, sha string) error
+	LocalHead(branch string) (string, error)
 }
 
 // Recovers targets whose deploy jobs were dropped when the daemon stopped
@@ -45,22 +48,11 @@ func ResumeIncompleteDeploys(
 	for repoName, repoTargets := range targetsByRepo {
 		repoConfig := repoTargets[0].Repo
 
-		repoMirror, sha, ok := resolveMirror(repoConfig.URL, repoConfig.Branch)
-		if !ok || sha == "" {
-			repoState, err := store.GetRepoState(repoName, repoConfig.Branch)
-			if err != nil || repoState == nil || repoState.LastDeployedSha == "" {
-				logger.Debug("no known commit for repo, skipping resume",
-					"repo", repoName, "branch", repoConfig.Branch)
-				continue
-			}
-			sha = repoState.LastDeployedSha
-		}
-
-		if repoMirror != nil && !repoMirror.HasCommit(ctx, sha) {
-			if err := repoMirror.EnsureCommit(ctx, sha); err != nil {
-				logger.Warn("could not fetch head commit for resume; targets may over-deploy",
-					"repo", repoName, "sha", utils.ShortSha(sha), "err", err)
-			}
+		repoMirror, sha := resumeHead(ctx, store, repoConfig, resolveMirror, logger)
+		if sha == "" {
+			logger.Debug("no known commit for repo, skipping resume",
+				"repo", repoName, "branch", repoConfig.Branch)
+			continue
 		}
 
 		pending := PendingTargetsForHead(ctx, store, repoTargets, sha, repoMirror, logger)
@@ -79,6 +71,55 @@ func ResumeIncompleteDeploys(
 			ForcedTargets: pending,
 		})
 	}
+}
+
+// Returns the repo's local mirror, nil when there is none, and the commit its targets
+// should be at. A webhook records a pushed commit before the mirror has it, so a missing
+// recorded commit is fetched first and the branch's new head is used, also when a force
+// push dropped the recorded commit. When the fetch fails, the recorded commit is used.
+func resumeHead(
+	ctx context.Context,
+	store *state.FileStore,
+	repoConfig config.RepoConfig,
+	resolveMirror func(repoURL, branch string) (MirrorRepo, string, bool),
+	logger *slog.Logger,
+) (MirrorRepo, string) {
+	recorded := ""
+	if repoState, err := store.GetRepoState(repoConfig.Name, repoConfig.Branch); err != nil {
+		logger.Warn("failed to read repo state", "repo", repoConfig.Name, "err", err)
+	} else if repoState != nil {
+		recorded = repoState.LastDeployedSha
+	}
+
+	repoMirror, head, ok := resolveMirror(repoConfig.URL, repoConfig.Branch)
+	if !ok || head == "" {
+		return repoMirror, recorded
+	}
+	wanted := head
+	if recorded != "" {
+		wanted = recorded
+	}
+	if repoMirror == nil || repoMirror.HasCommit(ctx, wanted) {
+		return repoMirror, head
+	}
+
+	fetchErr := repoMirror.EnsureCommit(ctx, wanted)
+	if fetchErr != nil && !errors.Is(fetchErr, mirror.ErrCommitNotFound) {
+		logger.Warn("could not fetch head commit for resume; targets may over-deploy",
+			"repo", repoConfig.Name, "sha", utils.ShortSha(wanted), "err", fetchErr)
+		return repoMirror, wanted
+	}
+	fetched, err := repoMirror.LocalHead(repoConfig.Branch)
+	if err != nil {
+		logger.Warn("could not read the branch head for resume",
+			"repo", repoConfig.Name, "branch", repoConfig.Branch, "err", err)
+		return repoMirror, wanted
+	}
+	if fetchErr != nil {
+		logger.Info("the recorded commit is gone from the repo, resuming at the branch head",
+			"repo", repoConfig.Name, "sha", utils.ShortSha(wanted), "head", utils.ShortSha(fetched))
+	}
+	return repoMirror, fetched
 }
 
 // Returns the subset of targets that must be redeployed to reach headSha.
